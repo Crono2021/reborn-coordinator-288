@@ -203,7 +203,12 @@ pub fn categories(kind: Kind, quality: Option<&str>) -> [u32; 2] {
         Kind::Series => CAT_TV,
     };
     let q = quality.unwrap_or("").to_ascii_lowercase();
-    let sub = if q.contains("4k") || q.contains("2160") || q.contains("uhd") {
+    let sub = if q.contains("4k")
+        || q.contains("2160")
+        || q.contains("uhd")
+        || q.contains("8k")
+        || q.contains("4320")
+    {
         45
     } else if q.contains("sd") || q.contains("480") || q.contains("576") {
         30
@@ -615,6 +620,78 @@ mod tests {
         assert!(x.contains("value=\"A &lt;b&gt; name\""));
         assert!(x.contains("<pubDate>"));
         assert!(caps_xml().contains("tv-search available=\"yes\""));
+    }
+
+    #[test]
+    fn resolution_and_hdr_split_cleanly_for_catalog_labels() {
+        use crate::store::media_attrs_with_quality;
+        // Real P3 case: catalog quality is "DV HDR10+", container probe gives 3840x2160 + "Dolby Vision".
+        let json_4k_dv = r#"{"width":3840,"height":2160,"video_codec":"h265","hdr_format":"Dolby Vision","audio":[{"codec":"TrueHD","channels":8,"language":"spa"}],"subtitles":[{"language":"spa","forced":false}]}"#;
+        let m = media_attrs_with_quality(Some(json_4k_dv), Some("DV HDR10+"), None);
+        assert_eq!(m.resolution.as_deref(), Some("2160p"));
+        assert_eq!(m.hdr.as_deref(), Some("DV HDR10+"));
+
+        let mut i = item();
+        i.kind = Kind::Movie;
+        i.title = Some("Regreso al futuro".into());
+        i.year = Some(1985);
+        i.season = None;
+        i.episode = None;
+        i.audio = Some("spa,eng".into());
+        i.quality = m.resolution;
+        i.hdr = m.hdr;
+        assert_eq!(
+            display_title(&i),
+            "Regreso al futuro (1985) 2160p DV HDR10+ [spa,eng]"
+        );
+        assert_eq!(categories(i.kind, i.quality.as_deref()), [2000, 2045]);
+
+        // Catalog quality "4K HDR10" + probe "Dolby Vision" => no duplicate HDR, UHD category.
+        let m2 = media_attrs_with_quality(Some(json_4k_dv), Some("4K HDR10"), None);
+        assert_eq!(m2.resolution.as_deref(), Some("2160p"));
+        assert_eq!(m2.hdr.as_deref(), Some("DV HDR10"));
+
+        // Cinema-aspect 4K (3840x1600) with pure "DV" catalog quality still classifies as 2160p UHD.
+        let json_scope =
+            r#"{"width":3840,"height":1600,"video_codec":"h265","hdr_format":"Dolby Vision"}"#;
+        let m3 = media_attrs_with_quality(Some(json_scope), Some("DV"), None);
+        assert_eq!(m3.resolution.as_deref(), Some("2160p"));
+        assert_eq!(m3.hdr.as_deref(), Some("DV"));
+        assert_eq!(
+            categories(Kind::Series, m3.resolution.as_deref()),
+            [5000, 5045]
+        );
+
+        // Catalog quality "1080p (R)" without media_info cleans to "1080p".
+        let m4 = media_attrs_with_quality(None, Some("1080p (R)"), None);
+        assert_eq!(m4.resolution.as_deref(), Some("1080p"));
+        assert_eq!(m4.hdr, None);
+
+        // Catalog quality "DV HDR10" without media_info but with 4K in filename recovers 2160p.
+        let m5 = media_attrs_with_quality(None, Some("DV HDR10"), Some("Show S01E01 4K DV.mkv"));
+        assert_eq!(m5.resolution.as_deref(), Some("2160p"));
+        assert_eq!(m5.hdr.as_deref(), Some("DV HDR10"));
+
+        // Catalog quality "DV" without media_info or filename resolution never emits "DV" as resolution.
+        let m6 = media_attrs_with_quality(None, Some("DV"), Some("plain.mkv"));
+        assert_eq!(m6.resolution, None);
+        assert_eq!(m6.hdr.as_deref(), Some("DV"));
+
+        // Unrecognized non-HDR quality (e.g. "HD") is preserved.
+        let m7 = media_attrs_with_quality(None, Some("HD"), None);
+        assert_eq!(m7.resolution.as_deref(), Some("HD"));
+
+        // 8K / 4320p (catalog quality or probe dimensions) maps to 4320p UHD.
+        let m8 = media_attrs_with_quality(None, Some("8K HDR"), None);
+        assert_eq!(m8.resolution.as_deref(), Some("4320p"));
+        assert_eq!(m8.hdr.as_deref(), Some("HDR"));
+        assert_eq!(
+            categories(Kind::Movie, m8.resolution.as_deref()),
+            [2000, 2045]
+        );
+        let json_8k = r#"{"width":7680,"height":4320,"video_codec":"av1"}"#;
+        let m9 = media_attrs_with_quality(Some(json_8k), Some("8K"), None);
+        assert_eq!(m9.resolution.as_deref(), Some("4320p"));
     }
 
     #[test]
