@@ -26,7 +26,13 @@ pub struct PublicItem {
     pub tmdb_id: i64,
     pub season: Option<i64>,
     pub episode: Option<i64>,
-    pub quality: Option<String>,
+    /// Clean resolution label (`2160p`, `1080p`, `720p`, `SD`…) derived from
+    /// container dimensions, else the catalog `quality` tag or filename.
+    pub resolution: Option<String>,
+    /// Non-resolution, non-HDR qualifiers preserved from the catalog `quality`
+    /// column (e.g. `Remux`, `BDRip`, `(R)`), shown in the title without
+    /// polluting the `resolution` attribute.
+    pub quality_extra: Option<String>,
     pub audio: Option<String>,
     pub size: i64,
     pub published_at: i64,
@@ -51,10 +57,200 @@ pub struct PublicItem {
 /// What the public API tells about a file beyond its title.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct MediaAttrs {
+    /// Clean resolution label (`4320p`, `2160p`, `1080p`, `720p`, `SD`…)
+    /// derived from container headers (`height`/`width`), else the catalog
+    /// quality tag or filename — never polluted with HDR tags (`DV`, `HDR10+`)
+    /// or edition qualifiers (`Remux`, `BDRip`, `(R)`).
+    pub resolution: Option<String>,
+    /// Non-resolution, non-HDR qualifiers preserved from the catalog `quality`
+    /// column (e.g. `Remux`, `BDRip`, `(R)`).
+    pub quality_extra: Option<String>,
     pub hdr: Option<String>,
     pub video: Option<String>,
     pub audio_codecs: Option<String>,
     pub subs: Option<String>,
+}
+
+/// Resolution label from container video dimensions (`height`/`width`),
+/// handling cinema aspect ratios (e.g. `3840x1600` is 2160p, `1920x800` is
+/// 1080p).
+fn resolution_from_dims(width: i64, height: i64) -> Option<String> {
+    if width <= 0 && height <= 0 {
+        return None;
+    }
+    let label = if height >= 4000 || width >= 7000 {
+        "4320p"
+    } else if height >= 2000 || width >= 3500 {
+        "2160p"
+    } else if height >= 1000 || width >= 1800 {
+        "1080p"
+    } else if height >= 680 || width >= 1200 {
+        "720p"
+    } else if height >= 540 {
+        "576p"
+    } else if height >= 400 {
+        "480p"
+    } else {
+        "SD"
+    };
+    Some(label.to_string())
+}
+
+/// Extracts a clean resolution token from a catalog quality label or filename
+/// (ignoring HDR/edition markers like `DV`, `HDR10+`, `(R)`). Explicit pixel
+/// resolutions (`2160p`, `1080p`…) take priority over generic words (`SD`,
+/// `HD`, `8K`) that can appear inside a title like `SD.Gundam.Force`.
+fn resolution_from_text(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '+'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    // Priority 1: explicit pixel-height tokens (unambiguous even in filenames).
+    for t in &tokens {
+        match *t {
+            "4320p" => return Some("4320p".into()),
+            "2160p" => return Some("2160p".into()),
+            "1080p" | "m1080p" | "1080i" => return Some("1080p".into()),
+            "720p" | "m720p" => return Some("720p".into()),
+            "576p" => return Some("576p".into()),
+            "480p" => return Some("480p".into()),
+            _ => {}
+        }
+    }
+    // Priority 2: explicit format tokens.
+    for t in &tokens {
+        match *t {
+            "4k" | "uhd" => return Some("2160p".into()),
+            "fullhd" | "fhd" => return Some("1080p".into()),
+            _ => {}
+        }
+    }
+    // Priority 3: generic labels (only when no explicit resolution appeared).
+    for t in &tokens {
+        match *t {
+            "8k" => return Some("4320p".into()),
+            "sd" | "dvdrip" => return Some("SD".into()),
+            "hd" => return Some("HD".into()),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_resolution_or_hdr_token(tok: &str, has_dolby_vision: bool, has_hdr10_plus: bool) -> bool {
+    matches!(
+        tok,
+        "4320p"
+            | "8k"
+            | "2160p"
+            | "4k"
+            | "uhd"
+            | "1080p"
+            | "m1080p"
+            | "1080i"
+            | "fullhd"
+            | "fhd"
+            | "720p"
+            | "m720p"
+            | "576p"
+            | "480p"
+            | "sd"
+            | "hd"
+            | "dv"
+            | "dovi"
+            | "hdr10+"
+            | "hdr10plus"
+            | "hdr10"
+            | "hlg"
+            | "hdr"
+            | "pq"
+    ) || (has_dolby_vision && matches!(tok, "dolby" | "vision"))
+        || (has_hdr10_plus && tok == "plus")
+}
+
+/// Preserves non-resolution, non-HDR qualifiers from the catalog's `quality`
+/// column (such as `Remux`, `BDRip`, `WEB-DL`, `(R)`) so switching to probed
+/// video dimensions does not drop catalog qualifiers from `<title>`.
+fn quality_extra_from(quality: Option<&str>, resolved_resolution: Option<&str>) -> Option<String> {
+    let raw = quality?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase();
+    let has_dolby_vision = lower.contains("dolby vision");
+    let has_hdr10_plus = lower.contains("hdr10 plus");
+    let mut kept: Vec<String> = Vec::new();
+    for word in raw.split_whitespace() {
+        let parts: Vec<&str> = word
+            .split('-')
+            .filter(|part| {
+                let norm = part
+                    .trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '+'))
+                    .to_ascii_lowercase();
+                !norm.is_empty()
+                    && !is_resolution_or_hdr_token(&norm, has_dolby_vision, has_hdr10_plus)
+            })
+            .collect();
+        if !parts.is_empty() {
+            kept.push(parts.join("-"));
+        }
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    let extra = kept.join(" ");
+    if resolved_resolution.is_some_and(|r| r.eq_ignore_ascii_case(&extra)) {
+        return None;
+    }
+    Some(extra)
+}
+
+fn resolution_label_from(
+    info: Option<&reborn_protocol::FileMediaInfo>,
+    quality: Option<&str>,
+    name: Option<&str>,
+) -> Option<String> {
+    if let Some(m) = info
+        && let Some(r) = resolution_from_dims(m.width, m.height)
+    {
+        return Some(r);
+    }
+    if let Some(q) = quality
+        && let Some(r) = resolution_from_text(q)
+    {
+        return Some(r);
+    }
+    if let Some(n) = name
+        && let Some(r) = resolution_from_text(n)
+    {
+        return Some(r);
+    }
+    // Preserve an unrecognized non-HDR quality string verbatim, but never let
+    // pure HDR labels (`DV`, `DV HDR10+`, `HDR10`) masquerade as resolution.
+    quality
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .and_then(|q| {
+            if extract_hdr_tags(q).is_some() {
+                None
+            } else {
+                Some(q.to_string())
+            }
+        })
+}
+
+/// Clean resolution for the public API: prefers real video dimensions from
+/// `media_info`, then explicit resolution tags in `quality`, then in the
+/// original filename, and finally falls back to a trimmed non-HDR `quality`.
+pub fn resolution_label(
+    media_info_json: Option<&str>,
+    quality: Option<&str>,
+    name: Option<&str>,
+) -> Option<String> {
+    let info = media_info_json
+        .and_then(|j| serde_json::from_str::<reborn_protocol::FileMediaInfo>(j).ok());
+    resolution_label_from(info.as_ref(), quality, name)
 }
 
 fn joined(values: impl IntoIterator<Item = String>) -> Option<String> {
@@ -71,6 +267,17 @@ fn joined(values: impl IntoIterator<Item = String>) -> Option<String> {
 /// Media details of a file for the API: from its stored headers/MediaInfo,
 /// each one completed from the tags in its name when missing there.
 pub fn media_attrs(media_info_json: Option<&str>, name: Option<&str>) -> MediaAttrs {
+    media_attrs_with_quality(media_info_json, None, name)
+}
+
+/// Like [`media_attrs`], also considering the catalog's `quality` column so
+/// HDR-only catalog labels (`DV HDR10+`, `DV`, `4K HDR10`) are split cleanly
+/// into `resolution` + `hdr` without duplicating tokens or misclassifying UHD.
+pub fn media_attrs_with_quality(
+    media_info_json: Option<&str>,
+    quality: Option<&str>,
+    name: Option<&str>,
+) -> MediaAttrs {
     let info = media_info_json
         .and_then(|j| serde_json::from_str::<reborn_protocol::FileMediaInfo>(j).ok());
     let lower = name.unwrap_or("").to_ascii_lowercase();
@@ -121,50 +328,165 @@ pub fn media_attrs(media_info_json: Option<&str>, name: Option<&str>) -> MediaAt
                 .filter(|l| l != "und"),
         )
     });
+    let resolution = resolution_label_from(info.as_ref(), quality, name);
+    let quality_extra = quality_extra_from(quality, resolution.as_deref());
     MediaAttrs {
-        hdr: hdr_label(media_info_json, name),
+        resolution,
+        quality_extra,
+        hdr: hdr_label_from(info.as_ref(), quality, name),
         video,
         audio_codecs,
         subs,
     }
 }
 
-/// HDR label of a file: its header `hdr_format` when known, else the tags in
-/// its name. Strongest first: `DV`, `HDR10+` (or `HDR10`), `HLG`, else `HDR`.
-pub fn hdr_label(media_info_json: Option<&str>, name: Option<&str>) -> Option<String> {
-    let header = media_info_json
-        .and_then(|j| serde_json::from_str::<reborn_protocol::FileMediaInfo>(j).ok())
-        .map(|m| m.hdr_format)
-        .filter(|h| !h.trim().is_empty());
-    let text = header
-        .or_else(|| name.map(str::to_string))?
-        .to_ascii_lowercase();
-    let tokens: Vec<&str> = text
+fn collect_hdr_flags(
+    text: &str,
+    dv: &mut bool,
+    hdr10plus: &mut bool,
+    hdr10: &mut bool,
+    hlg: &mut bool,
+    generic: &mut bool,
+) {
+    let lower = text.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '+'))
         .filter(|t| !t.is_empty())
         .collect();
     let has = |t: &str| tokens.contains(&t);
-    let mut out = Vec::new();
-    if has("dv") || has("dovi") || text.contains("dolby vision") {
-        out.push("DV");
+    if has("dv") || has("dovi") || lower.contains("dolby vision") {
+        *dv = true;
     }
     if has("hdr10+")
         || has("hdr10plus")
-        || text.contains("hdr10 plus")
-        || text.contains("hdr10+")
-        || text.contains("2094")
+        || lower.contains("hdr10 plus")
+        || lower.contains("hdr10+")
+        || lower.contains("2094")
     {
-        out.push("HDR10+");
-    } else if has("hdr10") || text.contains("smpte st 2086") {
-        out.push("HDR10");
+        *hdr10plus = true;
+    } else if has("hdr10") || lower.contains("smpte st 2086") {
+        *hdr10 = true;
     }
     if has("hlg") {
+        *hlg = true;
+    }
+    if has("hdr") || has("pq") {
+        *generic = true;
+    }
+}
+
+fn format_hdr_flags(
+    dv: bool,
+    hdr10plus: bool,
+    hdr10: bool,
+    hlg: bool,
+    generic: bool,
+) -> Option<String> {
+    let mut out = Vec::new();
+    if dv {
+        out.push("DV");
+    }
+    if hdr10plus {
+        out.push("HDR10+");
+    } else if hdr10 {
+        out.push("HDR10");
+    }
+    if hlg {
         out.push("HLG");
     }
-    if out.is_empty() && (has("hdr") || has("pq")) {
+    if out.is_empty() && generic {
         out.push("HDR");
     }
     (!out.is_empty()).then(|| out.join(" "))
+}
+
+fn extract_hdr_tags(text: &str) -> Option<String> {
+    let (mut dv, mut hdr10plus, mut hdr10, mut hlg, mut generic) =
+        (false, false, false, false, false);
+    collect_hdr_flags(
+        text,
+        &mut dv,
+        &mut hdr10plus,
+        &mut hdr10,
+        &mut hlg,
+        &mut generic,
+    );
+    format_hdr_flags(dv, hdr10plus, hdr10, hlg, generic)
+}
+
+/// HDR label of a file: its header `hdr_format` when known, else the tags in
+/// its name. Strongest first: `DV`, `HDR10+` (or `HDR10`), `HLG`, else `HDR`.
+pub fn hdr_label(media_info_json: Option<&str>, name: Option<&str>) -> Option<String> {
+    hdr_label_with_quality(media_info_json, None, name)
+}
+
+fn hdr_label_from(
+    info: Option<&reborn_protocol::FileMediaInfo>,
+    quality: Option<&str>,
+    name: Option<&str>,
+) -> Option<String> {
+    let header = info.map(|m| m.hdr_format.trim()).filter(|h| !h.is_empty());
+    // When container headers explicitly report SDR, trust the probed stream
+    // over catalog labels or filenames.
+    if header.is_some_and(|h| h.eq_ignore_ascii_case("sdr")) {
+        return None;
+    }
+    let (mut dv, mut hdr10plus, mut hdr10, mut hlg, mut generic) =
+        (false, false, false, false, false);
+    if let Some(h) = header {
+        collect_hdr_flags(
+            h,
+            &mut dv,
+            &mut hdr10plus,
+            &mut hdr10,
+            &mut hlg,
+            &mut generic,
+        );
+    }
+    if let Some(q) = quality {
+        collect_hdr_flags(
+            q,
+            &mut dv,
+            &mut hdr10plus,
+            &mut hdr10,
+            &mut hlg,
+            &mut generic,
+        );
+    }
+    // Only fall back to the filename when container headers had no hdr_format
+    // (preserving original hdr_label behavior when headers are non-empty).
+    if header.is_none()
+        && !dv
+        && !hdr10plus
+        && !hdr10
+        && !hlg
+        && !generic
+        && let Some(n) = name
+    {
+        collect_hdr_flags(
+            n,
+            &mut dv,
+            &mut hdr10plus,
+            &mut hdr10,
+            &mut hlg,
+            &mut generic,
+        );
+    }
+    format_hdr_flags(dv, hdr10plus, hdr10, hlg, generic)
+}
+
+/// HDR label combining header `hdr_format`, catalog `quality` (when it carries
+/// HDR tags like `DV HDR10+` that a container header probe missed), and
+/// filename fallback. Strongest first, deduplicated: `DV`, `HDR10+` (or
+/// `HDR10`), `HLG`, else `HDR`.
+pub fn hdr_label_with_quality(
+    media_info_json: Option<&str>,
+    quality: Option<&str>,
+    name: Option<&str>,
+) -> Option<String> {
+    let info = media_info_json
+        .and_then(|j| serde_json::from_str::<reborn_protocol::FileMediaInfo>(j).ok());
+    hdr_label_from(info.as_ref(), quality, name)
 }
 
 fn like_escape(s: &str) -> String {
@@ -273,6 +595,14 @@ impl Store {
         ))?;
         let items = st
             .query_map(rusqlite::params_from_iter(page.iter()), |r| {
+                let raw_quality: Option<String> = r.get(5)?;
+                let media_json: Option<String> = r.get(12)?;
+                let orig_name: Option<String> = r.get(13)?;
+                let media = media_attrs_with_quality(
+                    media_json.as_deref(),
+                    raw_quality.as_deref(),
+                    orig_name.as_deref(),
+                );
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -282,7 +612,8 @@ impl Store {
                         tmdb_id: r.get(2)?,
                         season: r.get(3)?,
                         episode: r.get(4)?,
-                        quality: r.get(5)?,
+                        resolution: media.resolution,
+                        quality_extra: media.quality_extra,
                         audio: r.get(6)?,
                         size: r.get(7)?,
                         published_at: r.get(8)?,
@@ -290,19 +621,15 @@ impl Store {
                         year: r.get(10)?,
                         episode_name: r.get(11)?,
                         meta_source: r.get(14)?,
-                        hdr: None,
-                        video: None,
-                        audio_codecs: None,
-                        subs: None,
+                        hdr: media.hdr,
+                        video: media.video,
+                        audio_codecs: media.audio_codecs,
+                        subs: media.subs,
                     },
-                    media_attrs(
-                        r.get::<_, Option<String>>(12)?.as_deref(),
-                        r.get::<_, Option<String>>(13)?.as_deref(),
-                    ),
                 ))
             })?
             .filter_map(|row| {
-                let (id, kind, item, media) = match row {
+                let (id, kind, item) = match row {
                     Ok(x) => x,
                     Err(e) => return Some(Err(e)),
                 };
@@ -310,10 +637,6 @@ impl Store {
                 Some(Ok(PublicItem {
                     nzb_id: id,
                     kind,
-                    hdr: media.hdr,
-                    video: media.video,
-                    audio_codecs: media.audio_codecs,
-                    subs: media.subs,
                     ..item
                 }))
             })

@@ -847,7 +847,10 @@ pub use content_meta::{
     parse_dispatch_mix,
 };
 pub use external_nzb::{ExternalNzbBatch, ExternalNzbInput, ExternalNzbJob};
-pub use public_catalog::{MediaAttrs, PublicItem, PublicQuery, hdr_label, media_attrs};
+pub use public_catalog::{
+    MediaAttrs, PublicItem, PublicQuery, hdr_label, hdr_label_with_quality, media_attrs,
+    media_attrs_with_quality, resolution_label,
+};
 pub use public_lists::{
     GRAB_RETENTION_DAYS, ListEntry, ListKind, ListQuery, POPULAR_DAYS, day_of as public_day,
 };
