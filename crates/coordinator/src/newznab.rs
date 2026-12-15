@@ -234,12 +234,25 @@ fn category_label(cat: u32) -> &'static str {
     }
 }
 
+/// Newznab category pair for a published item. When no resolution could be
+/// determined but the item carries HDR tags (e.g. a catalog `DV` entry without
+/// `media_info`), classify it as UHD so clients requesting sub-categories
+/// (Radarr/Sonarr) still match it.
+pub fn item_categories(item: &PublicItem) -> [u32; 2] {
+    let [parent, sub] = categories(item.kind, item.resolution.as_deref());
+    if sub == parent && item.hdr.as_deref().is_some_and(|h| !h.trim().is_empty()) {
+        [parent, parent + 45]
+    } else {
+        [parent, sub]
+    }
+}
+
 /// Keeps the items in any of `cats` (a parent category matches its subs).
 pub fn matches_cats(item: &PublicItem, cats: &[u32]) -> bool {
     if cats.is_empty() {
         return true;
     }
-    let [parent, sub] = categories(item.kind, item.quality.as_deref());
+    let [parent, sub] = item_categories(item);
     cats.iter().any(|&c| c == parent || c == sub)
 }
 
@@ -261,11 +274,14 @@ pub fn display_title(i: &PublicItem) -> String {
         }
         _ => {}
     }
-    if let Some(q) = i.quality.as_deref().filter(|q| !q.is_empty()) {
-        let _ = write!(t, " {q}");
+    if let Some(r) = i.resolution.as_deref().filter(|r| !r.is_empty()) {
+        let _ = write!(t, " {r}");
     }
-    if let Some(h) = i.hdr.as_deref() {
+    if let Some(h) = i.hdr.as_deref().filter(|h| !h.is_empty()) {
         let _ = write!(t, " {h}");
+    }
+    if let Some(extra) = i.quality_extra.as_deref().filter(|e| !e.is_empty()) {
+        let _ = write!(t, " {extra}");
     }
     if let Some(langs) = audio_langs(i.audio.as_deref()) {
         let _ = write!(t, " [{langs}]");
@@ -386,7 +402,7 @@ pub fn results_xml(
     );
     for i in items {
         let url = format!("{base}/api?t=get&id={}&apikey={}", i.nzb_id, apikey);
-        let [parent, sub] = categories(i.kind, i.quality.as_deref());
+        let [parent, sub] = item_categories(i);
         let title = display_title(i);
         let _ = write!(
             x,
@@ -432,8 +448,8 @@ pub fn results_xml(
         if let Some(a) = audio_langs(i.audio.as_deref()) {
             attr("language", &a);
         }
-        if let Some(q) = i.quality.as_deref().filter(|q| !q.trim().is_empty()) {
-            attr("resolution", q);
+        if let Some(r) = i.resolution.as_deref().filter(|r| !r.trim().is_empty()) {
+            attr("resolution", r);
         }
         if let Some(v) = &i.video {
             attr("video", v);
@@ -470,7 +486,8 @@ mod tests {
             tmdb_id: 137,
             season: Some(2),
             episode: Some(8),
-            quality: Some("HD".into()),
+            resolution: Some("HD".into()),
+            quality_extra: None,
             audio: Some("fra,ita,esp".into()),
             size: 292_472_584,
             published_at: 1_796_400_000,
@@ -528,9 +545,12 @@ mod tests {
         );
         let json = r#"{"width":3840,"height":2160,"video_codec":"h265","hdr_format":"SMPTE ST 2094 App 4"}"#;
         assert_eq!(hdr_label(Some(json), None).as_deref(), Some("HDR10+"));
-        // and HDR shows in the title after the quality
+        // an explicit non-empty header (e.g. SDR) wins over HDR tags in the filename
+        let sdr = r#"{"width":1920,"height":1080,"video_codec":"h264","hdr_format":"SDR"}"#;
+        assert_eq!(hdr_label(Some(sdr), Some("Peli.1080p.HDR.mkv")), None);
+        // and HDR shows in the title after the resolution
         let mut i = item();
-        i.quality = Some("2160p".into());
+        i.resolution = Some("2160p".into());
         i.hdr = Some("HDR10+".into());
         assert!(
             display_title(&i).contains("2160p HDR10+ ["),
@@ -629,6 +649,7 @@ mod tests {
         let json_4k_dv = r#"{"width":3840,"height":2160,"video_codec":"h265","hdr_format":"Dolby Vision","audio":[{"codec":"TrueHD","channels":8,"language":"spa"}],"subtitles":[{"language":"spa","forced":false}]}"#;
         let m = media_attrs_with_quality(Some(json_4k_dv), Some("DV HDR10+"), None);
         assert_eq!(m.resolution.as_deref(), Some("2160p"));
+        assert_eq!(m.quality_extra, None);
         assert_eq!(m.hdr.as_deref(), Some("DV HDR10+"));
 
         let mut i = item();
@@ -638,17 +659,19 @@ mod tests {
         i.season = None;
         i.episode = None;
         i.audio = Some("spa,eng".into());
-        i.quality = m.resolution;
+        i.resolution = m.resolution;
+        i.quality_extra = m.quality_extra;
         i.hdr = m.hdr;
         assert_eq!(
             display_title(&i),
             "Regreso al futuro (1985) 2160p DV HDR10+ [spa,eng]"
         );
-        assert_eq!(categories(i.kind, i.quality.as_deref()), [2000, 2045]);
+        assert_eq!(item_categories(&i), [2000, 2045]);
 
         // Catalog quality "4K HDR10" + probe "Dolby Vision" => no duplicate HDR, UHD category.
         let m2 = media_attrs_with_quality(Some(json_4k_dv), Some("4K HDR10"), None);
         assert_eq!(m2.resolution.as_deref(), Some("2160p"));
+        assert_eq!(m2.quality_extra, None);
         assert_eq!(m2.hdr.as_deref(), Some("DV HDR10"));
 
         // Cinema-aspect 4K (3840x1600) with pure "DV" catalog quality still classifies as 2160p UHD.
@@ -656,30 +679,88 @@ mod tests {
             r#"{"width":3840,"height":1600,"video_codec":"h265","hdr_format":"Dolby Vision"}"#;
         let m3 = media_attrs_with_quality(Some(json_scope), Some("DV"), None);
         assert_eq!(m3.resolution.as_deref(), Some("2160p"));
+        assert_eq!(m3.quality_extra, None);
         assert_eq!(m3.hdr.as_deref(), Some("DV"));
         assert_eq!(
             categories(Kind::Series, m3.resolution.as_deref()),
             [5000, 5045]
         );
 
-        // Catalog quality "1080p (R)" without media_info cleans to "1080p".
+        // Catalog qualifiers like Remux, BDRip, WEB-DL, (R) are kept in the title while
+        // `resolution` stays clean.
         let m4 = media_attrs_with_quality(None, Some("1080p (R)"), None);
         assert_eq!(m4.resolution.as_deref(), Some("1080p"));
+        assert_eq!(m4.quality_extra.as_deref(), Some("(R)"));
         assert_eq!(m4.hdr, None);
+
+        let m_remux = media_attrs_with_quality(Some(json_4k_dv), Some("4K Remux DV HDR10+"), None);
+        assert_eq!(m_remux.resolution.as_deref(), Some("2160p"));
+        assert_eq!(m_remux.hdr.as_deref(), Some("DV HDR10+"));
+        assert_eq!(m_remux.quality_extra.as_deref(), Some("Remux"));
+        i.resolution = m_remux.resolution;
+        i.hdr = m_remux.hdr;
+        i.quality_extra = m_remux.quality_extra;
+        assert_eq!(
+            display_title(&i),
+            "Regreso al futuro (1985) 2160p DV HDR10+ Remux [spa,eng]"
+        );
+
+        let json_1080 = r#"{"width":1920,"height":1080,"video_codec":"h264"}"#;
+        let m_bdrip = media_attrs_with_quality(Some(json_1080), Some("BDRip"), None);
+        assert_eq!(m_bdrip.resolution.as_deref(), Some("1080p"));
+        assert_eq!(m_bdrip.quality_extra.as_deref(), Some("BDRip"));
+        // Without probe/filename resolution, BDRip stays in `resolution` and is not duplicated.
+        let m_bdrip_only = media_attrs_with_quality(None, Some("BDRip"), None);
+        assert_eq!(m_bdrip_only.resolution.as_deref(), Some("BDRip"));
+        assert_eq!(m_bdrip_only.quality_extra, None);
+
+        // Hyphenated labels and filenames (`4K-HDR10`, `Peli.2160p-GRUPO.mkv`) split cleanly.
+        let m_hyph = media_attrs_with_quality(None, Some("4K-HDR10"), None);
+        assert_eq!(m_hyph.resolution.as_deref(), Some("2160p"));
+        assert_eq!(m_hyph.hdr.as_deref(), Some("HDR10"));
+        assert_eq!(m_hyph.quality_extra, None);
+        let m_grp = media_attrs_with_quality(None, Some("DV"), Some("Peli.2160p-GRUPO.mkv"));
+        assert_eq!(m_grp.resolution.as_deref(), Some("2160p"));
+        assert_eq!(m_grp.hdr.as_deref(), Some("DV"));
+
+        // Explicit pixel resolution in filename wins over generic words in the title ("SD").
+        let m_title_sd = media_attrs_with_quality(
+            None,
+            Some("DV"),
+            Some("SD.Gundam.Force.S01E01.2160p.DV.mkv"),
+        );
+        assert_eq!(m_title_sd.resolution.as_deref(), Some("2160p"));
+        assert_eq!(m_title_sd.hdr.as_deref(), Some("DV"));
 
         // Catalog quality "DV HDR10" without media_info but with 4K in filename recovers 2160p.
         let m5 = media_attrs_with_quality(None, Some("DV HDR10"), Some("Show S01E01 4K DV.mkv"));
         assert_eq!(m5.resolution.as_deref(), Some("2160p"));
         assert_eq!(m5.hdr.as_deref(), Some("DV HDR10"));
 
-        // Catalog quality "DV" without media_info or filename resolution never emits "DV" as resolution.
+        // Catalog quality "DV" without media_info or filename resolution never emits "DV" as
+        // resolution, yet still gets a UHD subcategory for Radarr/Sonarr.
         let m6 = media_attrs_with_quality(None, Some("DV"), Some("plain.mkv"));
         assert_eq!(m6.resolution, None);
         assert_eq!(m6.hdr.as_deref(), Some("DV"));
+        i.resolution = m6.resolution;
+        i.hdr = m6.hdr;
+        i.quality_extra = m6.quality_extra;
+        assert_eq!(item_categories(&i), [2000, 2045]);
+        assert!(matches_cats(&i, &[2045]));
+        i.kind = Kind::Series;
+        assert_eq!(item_categories(&i), [5000, 5045]);
+
+        // Explicit SDR container header is never overridden by catalog quality or filename.
+        let json_sdr = r#"{"width":1920,"height":1080,"video_codec":"h264","hdr_format":"SDR"}"#;
+        let m_sdr =
+            media_attrs_with_quality(Some(json_sdr), Some("DV"), Some("Peli.1080p.HDR.mkv"));
+        assert_eq!(m_sdr.resolution.as_deref(), Some("1080p"));
+        assert_eq!(m_sdr.hdr, None);
 
         // Unrecognized non-HDR quality (e.g. "HD") is preserved.
         let m7 = media_attrs_with_quality(None, Some("HD"), None);
         assert_eq!(m7.resolution.as_deref(), Some("HD"));
+        assert_eq!(m7.quality_extra, None);
 
         // 8K / 4320p (catalog quality or probe dimensions) maps to 4320p UHD.
         let m8 = media_attrs_with_quality(None, Some("8K HDR"), None);
