@@ -836,6 +836,7 @@ UPDATE catalog_files SET tvdb_id = s.tvdb
 CREATE INDEX catalog_tvdb ON catalog_files(tvdb_id, season, episode) WHERE tvdb_id IS NOT NULL;
 CREATE INDEX catalog_imdb ON catalog_files(imdb_id) WHERE imdb_id IS NOT NULL;
 "#,
+    "CREATE INDEX local_publications_nzb ON local_publications(nzb_id);",
 ];
 
 mod api_keys;
@@ -851,6 +852,7 @@ mod rounds;
 mod spools;
 mod tmdb;
 mod upload_speed;
+mod uploader;
 mod uploaders;
 pub use api_keys::{
     API_KEY_MAX_PER_MINUTE, API_KEY_USAGE_RETENTION_DAYS, ApiKey, ApiKeyInput, ApiKeyUsage,

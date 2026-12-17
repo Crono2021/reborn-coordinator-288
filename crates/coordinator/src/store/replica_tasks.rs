@@ -20,6 +20,11 @@ const AUDIT_WAIT: i64 = 180;
 const MAINTENANCE_SPACING: i64 = 6;
 const MAINTENANCE_CLOCK: &str = "replica_maintenance_next";
 
+/// Eligibility by NZB state, independently of catalogue identification.
+pub(super) fn nzb_state_visible(state: &str, gated: bool) -> bool {
+    state == "verified" || (!gated && state == "complete")
+}
+
 pub fn enqueue_replica(
     c: &Connection,
     nzb: &str,
@@ -1044,10 +1049,7 @@ impl Store {
         let state: Option<String> = c
             .query_row("SELECT state FROM nzbs WHERE id = ?1", [id], |r| r.get(0))
             .optional()?;
-        Ok(
-            state.as_deref() == Some("verified")
-                || (!gated && state.as_deref() == Some("complete")),
-        )
+        Ok(state.is_some_and(|state| nzb_state_visible(&state, gated)))
     }
 
     pub fn nzb_replica_summaries(

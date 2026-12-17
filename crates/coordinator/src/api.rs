@@ -306,10 +306,16 @@ pub struct WorkerId(pub String);
 /// unauthenticated clients cannot make the server buffer large bodies.
 /// Result submissions (large NZBs) are additionally limited in concurrency.
 async fn worker_guard(State(st): State<Shared>, mut req: Request<Body>, next: Next) -> Response {
-    // Reading the community view or sharing a nick is not activity: an app
-    // left open on Home must not keep an idle computer "online" (D31).
+    // Passive UI queries should not keep an idle uploader online.
     let path = req.uri().path();
-    let activity = !(path.ends_with("/community") || path.ends_with("/profile"));
+    let activity = ![
+        "/community",
+        "/profile",
+        "/catalog-versions",
+        "/local-publication-status",
+    ]
+    .iter()
+    .any(|suffix| path.ends_with(suffix));
     let id = match worker_auth(&st, req.headers(), activity).await {
         Ok(id) => id,
         Err(e) => return e.into_response(),
@@ -520,6 +526,29 @@ async fn local_publication(
         .await?;
     st.replica_wake.notify_one();
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn uploader_catalog_versions(
+    State(st): State<Shared>,
+    Json(request): Json<proto::CatalogVersionsRequest>,
+) -> ApiResult<Json<proto::CatalogVersionsResponse>> {
+    Ok(Json(
+        st.store
+            .run(move |s| s.uploader_catalog_versions(request, now()))
+            .await?,
+    ))
+}
+
+async fn uploader_publication_status(
+    State(st): State<Shared>,
+    Extension(WorkerId(id)): Extension<WorkerId>,
+    Json(request): Json<proto::LocalPublicationStatusRequest>,
+) -> ApiResult<Json<proto::LocalPublicationStatusResponse>> {
+    Ok(Json(
+        st.store
+            .run(move |s| s.uploader_publication_status(&id, request, now()))
+            .await?,
+    ))
 }
 
 async fn heartbeat(
@@ -2293,6 +2322,14 @@ pub fn router(state: Shared) -> Router {
             "/local-publication",
             post(local_publication).layer(DefaultBodyLimit::max(proto::MAX_NZB_BYTES * 2)),
         )
+        .route(
+            "/catalog-versions",
+            post(uploader_catalog_versions).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/local-publication-status",
+            post(uploader_publication_status).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route("/heartbeat", post(heartbeat))
         .route("/fail", post(fail))
         .route("/overview", get(network_overview))
@@ -2491,6 +2528,10 @@ mod local_publication_endpoint_tests {
         let (_worker, token) = store
             .register_worker(&enrollment, "local", "test", "0.1", now())
             .unwrap();
+        let enrollment = store.create_enrollment_token("other", 3600, now()).unwrap();
+        let (_, other_token) = store
+            .register_worker(&enrollment, "other", "test", "0.1", now())
+            .unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let state = state(
             store,
@@ -2507,7 +2548,10 @@ mod local_publication_endpoint_tests {
         );
         let app = router(state);
         let publication = proto::LocalPublicationRequest {
-            title: "Local title".into(), metadata: None,
+            title: "Local title".into(), metadata: Some(proto::LocalMediaMetadata {
+                kind: proto::LocalMediaKind::Movie, tmdb_id: Some(348), tvdb_id: None, season: None, episodes: vec![],
+                audio_languages: vec!["spa".into()], quality: Some("1080p".into()),
+            }),
             nzb_xml: "<nzb><file subject=\"&quot;movie.mkv&quot; yEnc\"><groups><group>alt.test</group></groups><segments><segment bytes=\"10\" number=\"1\">m@example.test</segment></segments></file></nzb>".into(),
             manifest: proto::LocalPublicationManifest { format: "reborn-manifest/1".into(), job_id: "local-job".into(), created_at: 10,
                 files: vec![proto::LocalPublicationFile { publish_name: "movie.mkv".into(), original_name: "Movie.mkv".into(), path: vec!["source".into()], size: 10, sha256: "a".repeat(64), sample_hash: Some("b".repeat(64)), media_info: None }] },
@@ -2533,6 +2577,73 @@ mod local_publication_endpoint_tests {
                     .unwrap()
             )
         );
+        let job_ids = serde_json::json!({"job_ids": ["local-job"]});
+        let request = |path, token: Option<&str>, body: serde_json::Value| {
+            let mut builder = Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(token) = token {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            let mut request = builder.body(Body::from(body.to_string())).unwrap();
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
+            request
+        };
+        let lookup = "/api/v1/worker/local-publication-status";
+        let result = app
+            .clone()
+            .oneshot(request(lookup, None, job_ids.clone()))
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::UNAUTHORIZED);
+        for (requester, expected) in [(token.as_str(), 1), (other_token.as_str(), 0)] {
+            let result = app
+                .clone()
+                .oneshot(request(lookup, Some(requester), job_ids.clone()))
+                .await
+                .unwrap();
+            assert_eq!(result.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(result.into_body(), 4096)
+                .await
+                .unwrap();
+            let response: proto::LocalPublicationStatusResponse =
+                serde_json::from_slice(&body).unwrap();
+            assert_eq!(response.publications.len(), expected);
+            assert!(
+                response
+                    .publications
+                    .iter()
+                    .all(|entry| !entry.publication.visible_in_api)
+            );
+        }
+        let result = app
+            .clone()
+            .oneshot(request(
+                "/api/v1/worker/catalog-versions",
+                Some(&other_token),
+                serde_json::json!({"queries": [{"kind":"movie", "tmdb_id":348}]}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(result.into_body(), 4096)
+            .await
+            .unwrap();
+        let response: proto::CatalogVersionsResponse = serde_json::from_slice(&body).unwrap();
+        assert_eq!(response.results[0].versions.len(), 1);
+        assert_eq!(
+            response.results[0].versions[0].resolution.as_deref(),
+            Some("1080p")
+        );
+        assert!(
+            !response.results[0].versions[0]
+                .publication
+                .identification_confirmed
+        );
+
         let query = proto::LocalDuplicateCheckRequest {
             scope: proto::LocalDuplicateScope::Local,
             files: vec![proto::DuplicateCheckFile {
