@@ -7,7 +7,7 @@
 //! * `REBORN_TRUST_PROXY` — `true` to honour X-Forwarded-For from the reverse proxy
 //! * `REBORN_LEASE_SECS`, `REBORN_MAX_ATTEMPTS` — queue tuning
 
-use reborn_coordinator::{api, serve, spawn_maintenance, spawn_reaper, store};
+use reborn_coordinator::{api, serve, spawn_maintenance, spawn_reaper, spawn_reconcile, store};
 use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -72,13 +72,14 @@ async fn main() {
         [command] if command == "import-nzb-worker-links" => external_nzb_command(None, true),
         [command, guid] if command == "external-nzb-status" => external_nzb_command(Some(guid), false),
         [command, catalog] if command == "import-meta" => import_meta_command(catalog),
+        [command, copy] if command == "split-copy" => split_copy_command(copy),
         [command, kind] if command == "reset-unavailable" => reset_unavailable_command(kind, false),
         [command, kind, apply] if command == "reset-unavailable" && apply == "--apply" => {
             reset_unavailable_command(kind, true)
         }
         [] => run_server().await,
         _ => Err("expected --version, healthcheck, enqueue-external-nzbs, import-nzb-worker-links, \
-                  external-nzb-status GUID, import-meta CATALOG.db, or reset-unavailable movie|series [--apply]"
+                  external-nzb-status GUID, import-meta CATALOG.db, split-copy COPY/coordinator.db, or reset-unavailable movie|series [--apply]"
             .into()),
     };
     if let Err(e) = result {
@@ -91,12 +92,23 @@ fn data_dir() -> PathBuf {
     PathBuf::from(std::env::var("REBORN_COORD_DATA").unwrap_or_else(|_| "./data".into()))
 }
 
+/// The store of a running (or stopped) coordinator, for the commands. Only
+/// the server splits an old single-file database: a command run before it
+/// would split it while the old server still writes there.
 fn open_store() -> Result<store::Store, String> {
-    let path = data_dir().join("coordinator.db");
-    if !path.is_file() {
-        return Err("coordinator database not found".into());
+    let data = data_dir();
+    if !data.join("queue.db").is_file() {
+        return Err(if data.join("coordinator.db").is_file() {
+            "the database is not split yet: start the coordinator once first".into()
+        } else {
+            "coordinator database not found".into()
+        });
     }
-    store::Store::open(&path, store::QueueSettings::default()).map_err(|e| e.to_string())
+    store::Store::open(
+        &data.join("coordinator.db"),
+        store::QueueSettings::default(),
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn print_json(v: &impl serde::Serialize) -> Result<(), String> {
@@ -118,6 +130,32 @@ fn import_meta_command(catalog: &str) -> Result<(), String> {
     print_json(&report)
 }
 
+/// `reborn-coordinator split-copy COPY/coordinator.db`: splits a copy of the
+/// single-file database into queue.db, catalog.db and history.db next to it,
+/// as the first start of the server would, and reports how long it took.
+/// To rehearse the split; it refuses the data directory of this coordinator.
+fn split_copy_command(copy: &str) -> Result<(), String> {
+    let copy = PathBuf::from(copy);
+    if !copy.is_file() {
+        return Err("database copy not found".into());
+    }
+    let canon = |p: &std::path::Path| p.canonicalize().ok();
+    if canon(&copy) == canon(&data_dir().join("coordinator.db")) {
+        return Err("that is the live database: split-copy only works on a copy".into());
+    }
+    let layout = store::split::Layout::beside(&copy);
+    for p in [&layout.queue, &layout.catalog, &layout.history] {
+        if p.exists() {
+            return Err(format!("{} already exists", p.display()));
+        }
+    }
+    let report = store::split::split_legacy(&layout, api::now()).map_err(|e| e.to_string())?;
+    print_json(&serde_json::json!({
+        "millis": report.millis as u64,
+        "tables": report.tables,
+    }))
+}
+
 /// `reborn-coordinator reset-unavailable movie|series [--apply]`: jobs whose
 /// link was reported down go back to the queue as new. Without `--apply`
 /// it only counts them.
@@ -131,12 +169,7 @@ fn reset_unavailable_command(kind: &str, apply: bool) -> Result<(), String> {
 }
 
 fn external_nzb_command(guid: Option<&str>, as_worker_links: bool) -> Result<(), String> {
-    let path = data_dir().join("coordinator.db");
-    if !path.is_file() {
-        return Err("coordinator database not found".into());
-    }
-    let store =
-        store::Store::open(&path, store::QueueSettings::default()).map_err(|e| e.to_string())?;
+    let store = open_store()?;
     let output = if let Some(guid) = guid {
         serde_json::to_value(store.external_nzb_job(guid).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?
@@ -262,6 +295,7 @@ async fn run() -> Result<(), String> {
     let _updater = state
         .updater
         .spawn_auto_loop(|| true, tokio_util::sync::CancellationToken::new());
+    spawn_reconcile(st.clone(), data.join("nzb"));
     spawn_maintenance(st.clone());
     spawn_reaper(st, Duration::from_secs(15));
     let bind = std::env::var("REBORN_COORD_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
