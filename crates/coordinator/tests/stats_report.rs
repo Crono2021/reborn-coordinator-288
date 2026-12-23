@@ -306,30 +306,28 @@ fn beat(s: &Store, w: &str, a: &Assignment, uploaded: u64, at: i64) {
         .unwrap();
 }
 
-/// The second ranking counts what was sent over the last hour, whether or not
-/// the file is finished.
+/// The second ranking counts what was sent since the summary before, whether
+/// or not the file is finished.
 #[test]
-fn the_fastest_of_the_last_hour() {
+fn the_fastest_ones() {
     const GB: u64 = 1_000_000_000;
     let s = store();
-    links(&s, 6);
+    links(&s, 7);
     let only = |n| Options {
         top: 0,
         contents: false,
         uploaded: false,
         fastest_top: n,
+        hours: (0..24).collect(),
         ..Default::default()
     };
     let text = |now, n| {
-        stats_report::render(
-            &s.community_report(now, OFFLINE).unwrap(),
-            None,
-            now,
-            &only(n),
-        )
+        let o = only(n);
+        let snap = stats_report::report(&s, &o, OFFLINE, now).unwrap();
+        stats_report::render(&snap, None, now, &o)
     };
     assert!(
-        text(T0, 5).ends_with("última hora</b>\nNadie ha subido en la última hora."),
+        text(T0, 5).ends_with("Top más rápidos</b>\nNadie ha subido en este rato."),
         "{}",
         text(T0, 5)
     );
@@ -351,7 +349,7 @@ fn the_fastest_of_the_last_hour() {
     upload(&s, &anon, 720 * GB, T0 - 20);
 
     let shown = text(T0, 5);
-    let (_, list) = shown.split_once("última hora</b>\n").unwrap();
+    let (_, list) = shown.split_once("Top más rápidos</b>\n").unwrap();
     let list = list.to_lowercase();
     assert_eq!(
         list,
@@ -363,6 +361,23 @@ fn the_fastest_of_the_last_hour() {
     beat(&s, &luis, &a, 73 * GB, T0 + 5);
     assert!(text(T0, 5).contains("<b>luis</b> — 20,00 MB/s"));
     assert!(text(T0 + 4_000, 5).contains("Nadie ha subido"));
+
+    // With other hours it covers the time between those.
+    let every = |hours: &[u8], now| {
+        let o = Options {
+            hours: hours.to_vec(),
+            ..only(5)
+        };
+        stats_report::preview(&s, &o, OFFLINE, now).unwrap()
+    };
+    let twelve: Vec<u8> = vec![10, 22];
+    assert!(every(&twelve, T0).contains("🥇 <b>pepe</b> — 21,67 MB/s"));
+    let two: Vec<u8> = (0..24).step_by(2).collect();
+    assert!(every(&two, T0).contains("🥇 <b>pepe</b> — 130,00 MB/s"));
+    assert!(every(&[], T0).contains("🥇 <b>pepe</b> — 10,83 MB/s"));
+    // Reports the next day keep what a summary a day needs.
+    upload(&s, &pepe, GB, T0 + 80_000);
+    assert!(every(&[], T0 + 80_000).contains("<b>pepe</b> — 10,84 MB/s"));
 }
 
 /// Both rankings at their longest fit in one Telegram message.
@@ -392,7 +407,7 @@ fn two_full_rankings_fit_in_a_message() {
         fastest_top: 20,
         ..Default::default()
     };
-    let snap = s.community_report(T0 + SLOT, OFFLINE).unwrap();
+    let snap = stats_report::report(&s, &all, OFFLINE, T0 + SLOT).unwrap();
     let text = stats_report::render(&snap, Some(&prev), T0 + SLOT, &all);
     assert_eq!(text.matches("20. <b>").count(), 2, "{text}");
     assert!(text.encode_utf16().count() < 4_096, "{}", text.len());

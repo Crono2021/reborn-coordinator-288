@@ -1,7 +1,7 @@
 //! Community summary posted to a Telegram group, optionally to one forum
 //! topic: published contents, total uploaded, the first ones of the all-time
 //! ranking with what changed since the previous summary, and the fastest ones
-//! of the last hour.
+//! between two summaries.
 //!
 //! Configured from the admin panel: chat and topic, at which hours it is sent
 //! (Madrid time) and what it says ([`Options`]). It has its own bot token or,
@@ -54,7 +54,7 @@ pub struct Options {
     pub top_contents: bool,
     /// What changed since the previous summary: `(+…)` and ⬆️.
     pub gains: bool,
-    /// Second ranking: the fastest ones of the last hour. A coordinator up to
+    /// Second ranking: the fastest ones between two summaries. A coordinator up to
     /// 0.1.65 reads this as its line with the first one only.
     pub fastest: bool,
     /// Places of that second ranking.
@@ -134,6 +134,30 @@ pub fn slot_start(now: i64, hours: &[u8]) -> i64 {
         .into_iter()
         .rfind(|&s| s <= now)
         .unwrap_or(now - now.rem_euclid(3600))
+}
+
+/// Seconds the ranking of the fastest ones covers: from one summary to the
+/// next, or the last day when they are only sent by hand.
+pub fn fastest_window(now: i64, hours: &[u8]) -> i64 {
+    if hours.is_empty() {
+        return 86_400;
+    }
+    let slot = slot_start(now, hours);
+    slot - slot_start(slot - 1, hours)
+}
+
+/// The figures these options need.
+pub fn report(
+    s: &Store,
+    options: &Options,
+    offline_after: i64,
+    now: i64,
+) -> Result<CommunitySnapshot, StoreError> {
+    let mut snap = s.community_report(now, offline_after)?;
+    if options.fastest {
+        snap.fastest = s.fastest_over(now, fastest_window(now, &options.hours))?;
+    }
+    Ok(snap)
 }
 
 /// Seconds until the next slot (always > 0), `None` without hours.
@@ -391,9 +415,9 @@ pub fn render(
 
     if options.fastest {
         blank_line(&mut s);
-        s.push_str("⚡ <b>Más rápidos de la última hora</b>\n");
+        s.push_str("⚡ <b>Top más rápidos</b>\n");
         if snap.fastest.is_empty() {
-            s.push_str("Nadie ha subido en la última hora.");
+            s.push_str("Nadie ha subido en este rato.");
         }
         let shown = snap.fastest.iter().take(options.fastest_top.into());
         for (i, f) in shown.enumerate() {
@@ -420,7 +444,7 @@ pub fn preview(
     offline_after: i64,
     now: i64,
 ) -> Result<String, StoreError> {
-    let snap = s.community_report(now, offline_after)?;
+    let snap = report(s, options, offline_after, now)?;
     Ok(render(&snap, previous(s)?.as_ref(), now, options))
 }
 
@@ -440,12 +464,9 @@ pub async fn send(
             let Some(cfg) = config(s)? else {
                 return Ok(None);
             };
-            Ok(Some((
-                cfg,
-                previous(s)?,
-                Options::load(s)?,
-                s.community_report(now, offline_after)?,
-            )))
+            let options = Options::load(s)?;
+            let snap = report(s, &options, offline_after, now)?;
+            Ok(Some((cfg, previous(s)?, options, snap)))
         })
         .await
         .map_err(|e| e.to_string())?;
@@ -567,6 +588,24 @@ mod tests {
         // The clocks go forward on 2027-03-28: there is no 02:00 that day.
         let midnight = 1_806_188_400;
         assert_eq!(secs_until_next_slot(midnight + 3_600, &hourly), Some(3_600));
+    }
+
+    #[test]
+    fn the_fastest_ones_cover_the_time_between_summaries() {
+        let ten = 1_800_003_600; // 10:00 CET
+        let every = |n: usize| (0..24).step_by(n).collect::<Vec<u8>>();
+        let hours = |now, list: &[u8]| fastest_window(now, list) as f64 / 3_600.0;
+        for n in [1, 2, 3, 6, 12] {
+            assert_eq!(hours(ten + 1, &every(n)), n as f64);
+        }
+        assert_eq!(hours(ten + 1, &[10, 22]), 12.0);
+        assert_eq!(hours(ten + 1, &[10]), 24.0);
+        assert_eq!(hours(ten + 1, &[]), 24.0);
+        // uneven hours: 9:00 → 10:00, 10:00 → 14:00, 14:00 → 9:00
+        let uneven = &[9, 10, 14];
+        assert_eq!(hours(ten + 1, uneven), 1.0);
+        assert_eq!(hours(ten + 4 * 3_600 + 1, uneven), 4.0);
+        assert_eq!(hours(ten + 23 * 3_600 + 1, uneven), 19.0);
     }
 
     #[test]

@@ -892,7 +892,7 @@ pub use retention::{EVENTS_RETENTION_SECS, PruneStep, Pruned, RETENTION_SECS};
 pub use rounds::MAX_ROUNDS;
 pub(crate) use spools::FALLBACK;
 pub use tmdb::{MediaKey, WorkerActivity};
-pub use upload_speed::{HourSpeed, SPEED_WINDOW_SECS};
+pub use upload_speed::{AverageSpeed, SPEED_WINDOW_SECS};
 pub use uploaders::WorkerIdentity;
 
 /// Setting that hides the community view from workers (absent = shown).
@@ -1239,9 +1239,9 @@ pub struct CommunitySnapshot {
     pub catalog: reborn_protocol::CatalogProgress,
     /// Manual uploads in the catalog (`catalog` counts jobs of the queue only).
     pub manual_contents: u64,
-    /// Who uploaded fastest over the last hour, first one first (only in
-    /// [`Store::community_report`]).
-    pub fastest: Vec<HourSpeed>,
+    /// Who uploaded fastest, first one first (filled in only for the Telegram
+    /// summary, which knows over how long: see `stats_report::report`).
+    pub fastest: Vec<AverageSpeed>,
     /// (key, collaborator), already sorted.
     online: Vec<(String, reborn_protocol::OnlineCollaborator)>,
     /// (key, entry) for every collaborator with uploads, already sorted.
@@ -1787,9 +1787,7 @@ impl Store {
         now: i64,
         offline_after: i64,
     ) -> Result<CommunitySnapshot, StoreError> {
-        let mut snap = self.community_snapshot(now, offline_after, false)?;
-        snap.fastest = self.fastest_last_hour(now)?;
-        Ok(snap)
+        self.community_snapshot(now, offline_after, false)
     }
 
     fn community_snapshot(

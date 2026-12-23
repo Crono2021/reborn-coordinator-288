@@ -190,7 +190,7 @@ export interface StatsOptions {
   now: boolean;
   top_contents: boolean;
   gains: boolean;
-  /** Second ranking, of the last hour, and its places. */
+  /** Second ranking, the fastest between two summaries, and its places. */
   fastest: boolean;
   fastest_top: number;
 }
