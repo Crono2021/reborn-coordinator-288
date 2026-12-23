@@ -70,6 +70,7 @@ fn upload(s: &Store, w: &str, bytes: u64, at: i64) {
 fn top3() -> Options {
     Options {
         top: 3,
+        fastest: false,
         ..Default::default()
     }
 }
@@ -129,10 +130,6 @@ fn renders_contents_terabytes_and_top_three() {
     );
     assert!(
         text.contains("🥈 <b>marta</b> — 5,00 TB · 2 contenidos\n"),
-        "{text}"
-    );
-    assert!(
-        text.contains("🔥 Más rápido desde las 10:00: <b>pepe</b> (+1,50 TB)"),
         "{text}"
     );
 }
@@ -296,60 +293,128 @@ async fn sends_to_the_topic_once_per_slot() {
     }
 }
 
-/// Someone entering the remembered ranking from further down gains only
-/// what they uploaded since the previous summary, never their whole history.
+fn beat(s: &Store, w: &str, a: &Assignment, uploaded: u64, at: i64) {
+    let p = reborn_protocol::ProgressReport {
+        bytes_total: uploaded,
+        bytes_confirmed: uploaded,
+        bytes_downloaded: uploaded,
+        bytes_uploaded: uploaded,
+        segments_total: 1,
+        segments_confirmed: 0,
+    };
+    s.heartbeat(w, &a.assignment_id, &a.lease_token, &p, None, at)
+        .unwrap();
+}
+
+/// The second ranking counts what was sent over the last hour, whether or not
+/// the file is finished.
 #[test]
-fn fastest_counts_only_since_the_previous_summary_for_newcomers_from_below() {
+fn the_fastest_of_the_last_hour() {
+    const GB: u64 = 1_000_000_000;
     let s = store();
-    links(&s, 60);
-    let first = worker(&s, "w0", Some("w0"));
-    upload(&s, &first, 2 * TB, T0 + 1);
-    for i in 1..55 {
-        let w = worker(&s, &format!("w{i}"), Some(&format!("w{i}")));
-        upload(&s, &w, 2 * TB, T0 + 1);
+    links(&s, 6);
+    let only = |n| Options {
+        top: 0,
+        contents: false,
+        uploaded: false,
+        fastest_top: n,
+        ..Default::default()
+    };
+    let text = |now, n| {
+        stats_report::render(
+            &s.community_report(now, OFFLINE).unwrap(),
+            None,
+            now,
+            &only(n),
+        )
+    };
+    assert!(
+        text(T0, 5).ends_with("última hora</b>\nNadie ha subido en la última hora."),
+        "{}",
+        text(T0, 5)
+    );
+
+    let marta = worker(&s, "a", Some("marta"));
+    let laptop = worker(&s, "b", Some("Marta"));
+    let pepe = worker(&s, "c", Some("pepe"));
+    let luis = worker(&s, "d", Some("luis"));
+    let anon = worker(&s, "e", None);
+    // Before the hour: it counts for the all-time ranking only.
+    upload(&s, &pepe, 900 * GB, T0 - 3_600);
+    // Two computers of one person add up.
+    upload(&s, &marta, 180 * GB, T0 - 600);
+    upload(&s, &laptop, 180 * GB, T0 - 500);
+    upload(&s, &pepe, 36 * GB, T0 - 400);
+    // Not finished, and nothing finished before either.
+    let a = s.claim(&luis, T0 - 60).unwrap().unwrap().assignment;
+    beat(&s, &luis, &a, 72 * GB, T0 - 30);
+    upload(&s, &anon, 720 * GB, T0 - 20);
+
+    let shown = text(T0, 5);
+    let (_, list) = shown.split_once("última hora</b>\n").unwrap();
+    let list = list.to_lowercase();
+    assert_eq!(
+        list,
+        "🥇 <b>marta</b> — 100,00 mb/s\n🥈 <b>luis</b> — 20,00 mb/s\n🥉 <b>pepe</b> — 10,00 mb/s"
+    );
+    let two = text(T0, 2);
+    assert!(two.contains("luis") && !two.contains("pepe"), "{two}");
+    // Reports after the hour do not take away what is still inside it.
+    beat(&s, &luis, &a, 73 * GB, T0 + 5);
+    assert!(text(T0, 5).contains("<b>luis</b> — 20,00 MB/s"));
+    assert!(text(T0 + 4_000, 5).contains("Nadie ha subido"));
+}
+
+/// Both rankings at their longest fit in one Telegram message.
+#[test]
+fn two_full_rankings_fit_in_a_message() {
+    let s = store();
+    links(&s, 40);
+    let workers: Vec<_> = (0..20)
+        .map(|i| {
+            worker(
+                &s,
+                &format!("w{i}"),
+                Some(&format!("{i:02}{}", "x".repeat(30))),
+            )
+        })
+        .collect();
+    for w in &workers {
+        upload(&s, w, 900 * TB, T0 + 1);
     }
-    let rafa = worker(&s, "rafa", Some("rafa"));
-    upload(&s, &rafa, TB, T0 + 2);
-    let snap = s.community_report(T0 + 10, OFFLINE).unwrap();
-    let prev = Previous::of(&snap, T0);
-    assert!(prev.complete && prev.ranking.len() > 50, "{prev:?}");
+    let prev = Previous::of(&s.community_report(T0 + 1, OFFLINE).unwrap(), T0);
+    for (i, w) in workers.iter().enumerate() {
+        upload(&s, w, (100 + i as u64) * TB, T0 + SLOT);
+    }
+    let all = Options {
+        top: 20,
+        now: true,
+        fastest_top: 20,
+        ..Default::default()
+    };
+    let snap = s.community_report(T0 + SLOT, OFFLINE).unwrap();
+    let text = stats_report::render(&snap, Some(&prev), T0 + SLOT, &all);
+    assert_eq!(text.matches("20. <b>").count(), 2, "{text}");
+    assert!(text.encode_utf16().count() < 4_096, "{}", text.len());
+}
 
-    upload(&s, &rafa, 3 * TB / 2, T0 + SLOT);
-    upload(&s, &first, TB / 2, T0 + SLOT + 1);
-    let snap = s.community_report(T0 + SLOT + 2, OFFLINE).unwrap();
-    let text = stats_report::render(&snap, Some(&prev), T0 + SLOT + 2, &top3());
-    assert!(
-        text.contains("Subido: <b>113,00 TB</b> (+2,00 TB)"),
-        "{text}"
-    );
-    assert!(
-        text.contains("🔥 Más rápido desde las 10:00: <b>rafa</b> (+1,50 TB)"),
-        "{text}"
-    );
-
-    // A summary saved by an older coordinator kept only the first 50: an
-    // entry missing from it has no known gain and is left out.
-    let mut legacy = prev.clone();
-    legacy.complete = false;
-    legacy.ranking.retain(|_, e| e.position <= 50);
-    assert!(
-        !legacy.ranking.values().any(|e| e.bytes == TB),
-        "{legacy:?}"
-    );
-    let text = stats_report::render(&snap, Some(&legacy), T0 + SLOT + 2, &top3());
-    assert!(
-        text.contains("🔥 Más rápido desde las 10:00: <b>w0</b> (+500,00 GB)"),
-        "{text}"
-    );
-
-    // And no one can gain more than the whole community did.
-    let mut stale = prev;
-    stale.total_bytes = snap.total_bytes_uploaded - TB;
-    let text = stats_report::render(&snap, Some(&stale), T0 + SLOT + 2, &top3());
-    assert!(
-        text.contains("🔥 Más rápido desde las 10:00: <b>rafa</b> (+1,00 TB)"),
-        "{text}"
-    );
+/// The summary can have its own bot; without one the backup's posts it.
+#[test]
+fn the_summary_can_have_its_own_bot() {
+    let s = store();
+    let bot = || {
+        stats_report::config(&s)
+            .unwrap()
+            .map(|c| c.telegram.bot_token.expose().to_string())
+    };
+    s.set_setting(KEY_CHAT, Some("-1001234567890")).unwrap();
+    assert_eq!(bot(), None);
+    s.set_setting(KEY_TOKEN, Some("backup")).unwrap();
+    assert_eq!(bot().as_deref(), Some("backup"));
+    s.set_setting(stats_report::KEY_TOKEN, Some("own")).unwrap();
+    assert_eq!(bot().as_deref(), Some("own"));
+    s.set_setting(KEY_TOKEN, None).unwrap();
+    assert_eq!(bot().as_deref(), Some("own"));
 }
 
 /// After the update, the last summary of the hourly coordinator is still a
@@ -367,10 +432,6 @@ fn an_hourly_baseline_still_gives_gains_until_the_previous_slot() {
     let snap = s.community_report(T0 + 1, OFFLINE).unwrap();
     let text = stats_report::render(&snap, Some(&hourly), T0 + 1, &top3());
     assert!(text.contains("Subido: <b>2,00 TB</b> (+1,00 TB)"), "{text}");
-    assert!(
-        text.contains("🔥 Más rápido desde las 07:00: <b>marta</b> (+1,00 TB)"),
-        "{text}"
-    );
 
     // one from before yesterday's 22:00 is too old
     let mut old = hourly;
@@ -393,7 +454,7 @@ fn every_part_can_be_chosen() {
     }
     let snap = s.community_report(T0 + 10, OFFLINE).unwrap();
     let text = stats_report::render(&snap, None, T0 + 10, &Options::default());
-    assert!(text.contains("🏆 <b>Top 10</b>"), "{text}");
+    assert!(text.contains("🏆 <b>Top 10 histórico</b>"), "{text}");
     assert!(
         text.contains("🥉 <b>w2</b> — 98,00 TB · 1 contenidos\n4. <b>w3</b>"),
         "{text}"
@@ -431,7 +492,7 @@ fn every_part_can_be_chosen() {
     let text = stats_report::render(&snap, Some(&prev), T0 + SLOT, &all);
     assert!(text.contains("🚀 Ahora: <b>1</b> subiendo a "), "{text}");
     assert!(text.contains("20. <b>w19</b>"), "{text}");
-    assert!(text.contains("(+1,00 TB)") && text.contains("🔥"), "{text}");
+    assert!(text.contains("(+1,00 TB)") && text.contains("⚡"), "{text}");
     assert!(text.chars().count() < 4_096, "{}", text.chars().count());
 
     // Only the ranking, without figures of change.
@@ -447,6 +508,6 @@ fn every_part_can_be_chosen() {
     let text = stats_report::render(&snap, Some(&prev), T0 + SLOT, &few);
     assert_eq!(
         text,
-        "📊 <b>Reborn · 22:00</b>\n\n🏆 <b>Top 5</b>\n🥇 <b>w0</b> — 101,00 TB\n🥈 <b>w1</b> — 99,00 TB\n🥉 <b>w2</b> — 98,00 TB\n4. <b>w3</b> — 97,00 TB\n5. <b>w4</b> — 96,00 TB"
+        "📊 <b>Reborn · 22:00</b>\n\n🏆 <b>Top 5 histórico</b>\n🥇 <b>w0</b> — 101,00 TB\n🥈 <b>w1</b> — 99,00 TB\n🥉 <b>w2</b> — 98,00 TB\n4. <b>w3</b> — 97,00 TB\n5. <b>w4</b> — 96,00 TB"
     );
 }

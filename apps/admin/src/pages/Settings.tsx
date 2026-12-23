@@ -49,6 +49,7 @@ export default function SettingsPage() {
   const [testingLabel, setTestingLabel] = useState<string | null>(null);
   const [token, setToken] = useState("");
   const [chat, setChat] = useState("");
+  const [statsToken, setStatsToken] = useState("");
   const [statsChat, setStatsChat] = useState("");
   const [statsTopic, setStatsTopic] = useState("");
   const [statsOptions, setStatsOptions] = useState<StatsOptions | null>(null);
@@ -80,6 +81,7 @@ export default function SettingsPage() {
     try {
       await f();
       setToken("");
+      setStatsToken("");
       setTmdbKey("");
       await load();
       setMsg({ ok: true, text: ok });
@@ -88,7 +90,9 @@ export default function SettingsPage() {
     }
   };
   // «Enviar ahora» sends what is saved, not what is on screen.
+  const statsBot = s.telegram_stats_token_set || s.telegram_token_set;
   const statsUnsaved =
+    statsToken.trim() !== "" ||
     statsChat !== (s.telegram_stats_chat_id ?? "") ||
     statsTopic !== (s.telegram_stats_topic_id ?? "") ||
     JSON.stringify(statsOptions) !== JSON.stringify(s.telegram_stats_options);
@@ -468,11 +472,22 @@ export default function SettingsPage() {
         <Card>
           <SectionTitle
             hint={t("settings.statsHelp")}
-            action={s.telegram_token_set && s.telegram_stats_chat_id ? <Status tone="good">OK</Status> : undefined}
+            action={statsBot && s.telegram_stats_chat_id ? <Status tone="good">OK</Status> : undefined}
           >
             {t("settings.stats")}
           </SectionTitle>
           <div className="grid gap-3 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <Label htmlFor="tg-stats-token">{t("settings.statsToken")}</Label>
+              <Input
+                id="tg-stats-token"
+                type="password"
+                autoComplete="off"
+                value={statsToken}
+                placeholder={s.telegram_stats_token_set ? t("settings.tokenSet") : s.telegram_token_set ? t("settings.statsTokenShared") : ""}
+                onChange={(e) => setStatsToken(e.target.value)}
+              />
+            </div>
             <div>
               <Label htmlFor="tg-stats-chat">{t("settings.statsChat")}</Label>
               <Input id="tg-stats-chat" value={statsChat} onChange={(e) => setStatsChat(e.target.value)} />
@@ -482,15 +497,20 @@ export default function SettingsPage() {
               <Input id="tg-stats-topic" inputMode="numeric" value={statsTopic} onChange={(e) => setStatsTopic(e.target.value)} />
             </div>
           </div>
-          {!s.telegram_token_set && <p className="mt-2 text-sm text-muted">{t("settings.statsNeedsToken")}</p>}
+          {!statsBot && <p className="mt-2 text-sm text-muted">{t("settings.statsNeedsToken")}</p>}
           {statsOptions && <StatsReport value={statsOptions} onChange={setStatsOptions} />}
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button onClick={() => run(() => api.saveSettings({ telegram_stats_chat_id: statsChat, telegram_stats_topic_id: statsTopic, ...(statsOptions ? { telegram_stats_options: statsOptions } : {}) }), t("settings.saved"))}>
+            <Button onClick={() => run(() => api.saveSettings({ ...(statsToken.trim() ? { telegram_stats_bot_token: statsToken } : {}), telegram_stats_chat_id: statsChat, telegram_stats_topic_id: statsTopic, ...(statsOptions ? { telegram_stats_options: statsOptions } : {}) }), t("settings.saved"))}>
               {t("settings.save")}
             </Button>
-            <Button variant="outline" disabled={!s.telegram_token_set || !s.telegram_stats_chat_id || statsUnsaved} title={statsUnsaved ? t("settings.statsSaveFirst") : undefined} onClick={() => run(api.telegramStatsTest, t("settings.statsSent"))}>
+            <Button variant="outline" disabled={!statsBot || !s.telegram_stats_chat_id || statsUnsaved} title={statsUnsaved ? t("settings.statsSaveFirst") : undefined} onClick={() => run(api.telegramStatsTest, t("settings.statsSent"))}>
               {t("settings.statsSend")}
             </Button>
+            {s.telegram_stats_token_set && (
+              <Button variant="outline" onClick={() => run(() => api.saveSettings({ telegram_stats_bot_token: "" }), t("settings.saved"))}>
+                {t("settings.statsTokenRemove")}
+              </Button>
+            )}
             {(s.telegram_stats_chat_id || s.telegram_stats_topic_id) && (
               <Button variant="danger" onClick={() => run(() => api.saveSettings({ telegram_stats_chat_id: "", telegram_stats_topic_id: "" }), t("settings.saved"))}>
                 {t("settings.statsRemove")}

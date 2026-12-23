@@ -5,7 +5,7 @@ import { cn, Label, Select } from "./ui";
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
 const TOPS = [0, 3, 5, 10, 15, 20];
-const LINES = ["contents", "uploaded", "now", "top_contents", "gains", "fastest"] as const;
+const LINES = ["contents", "uploaded", "now", "top_contents", "gains"] as const;
 /** Shortcuts: one every n hours from midnight, the usual two, or none. */
 const PRESETS: [string, number[]][] = [
   ["statsEveryHour", HOURS],
@@ -15,13 +15,31 @@ const PRESETS: [string, number[]][] = [
   ["statsNever", []],
 ];
 
+/** How many places of a ranking are shown (0 = none). */
+function Places({ id, label, help, value, onChange }: { id: string; label: string; help?: string; value: number; onChange: (n: number) => void }) {
+  const { t } = useTranslation();
+  return (
+    <div>
+      <Label htmlFor={id}>{label}</Label>
+      <Select id={id} value={value} onChange={(e) => onChange(Number(e.target.value))}>
+        {[...new Set([...TOPS, value])].sort((a, b) => a - b).map((n) => (
+          <option key={n} value={n}>
+            {n ? `Top ${n}` : t("settings.statsNoTop")}
+          </option>
+        ))}
+      </Select>
+      {help && <p className="mt-1 text-xs text-muted">{help}</p>}
+    </div>
+  );
+}
+
 const clock = (h: number) => `${String(h).padStart(2, "0")}:00`;
 
 /** The message's only tag is <b>, and names come escaped. */
 function Message({ html }: { html: string }) {
   const text = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
   return (
-    <div className="max-h-96 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-surface-2 p-3 text-sm">
+    <div className="max-h-[44rem] overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-surface-2 p-3 text-sm">
       {html.split(/<\/?b>/).map((part, i) => (i % 2 ? <b key={i}>{text(part)}</b> : text(part)))}
     </div>
   );
@@ -84,16 +102,14 @@ export default function StatsReport({ value, onChange }: { value: StatsOptions; 
             ))}
           </div>
         </fieldset>
-        <div>
-          <Label htmlFor="tg-stats-top">{t("settings.statsTop")}</Label>
-          <Select id="tg-stats-top" value={value.top} onChange={(e) => onChange({ ...value, top: Number(e.target.value) })}>
-            {[...new Set([...TOPS, value.top])].sort((a, b) => a - b).map((n) => (
-              <option key={n} value={n}>
-                {n ? `Top ${n}` : t("settings.statsNoTop")}
-              </option>
-            ))}
-          </Select>
-        </div>
+        <Places id="tg-stats-top" label={t("settings.statsTop")} value={value.top} onChange={(top) => onChange({ ...value, top })} />
+        <Places
+          id="tg-stats-fastest"
+          label={t("settings.statsFastest")}
+          help={t("settings.statsFastestHelp")}
+          value={value.fastest ? value.fastest_top : 0}
+          onChange={(n) => onChange({ ...value, fastest: n > 0, fastest_top: n || value.fastest_top })}
+        />
         <fieldset className="space-y-2">
           <legend className="mb-1 text-sm font-medium">{t("settings.statsLines")}</legend>
           {LINES.map((k) => (

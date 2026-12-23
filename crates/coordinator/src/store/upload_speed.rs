@@ -19,8 +19,18 @@ pub const SPEED_WINDOW_SECS: i64 = 300;
 /// A peak needs at least this many seconds measured, so a report a moment
 /// after another one cannot produce an absurd figure.
 const PEAK_MIN_SPAN_SECS: i64 = 20;
-/// Samples older than this are deleted.
-const SAMPLE_RETENTION_SECS: i64 = 3_600;
+/// Window of the ranking of the fastest ones in the Telegram summary.
+const HOUR_SECS: i64 = 3_600;
+/// Samples older than this are deleted. Longer than [`HOUR_SECS`], so none of
+/// that hour is missing when it is added up.
+const SAMPLE_RETENTION_SECS: i64 = 2 * HOUR_SECS;
+
+/// Average upload speed of a collaborator over the last hour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HourSpeed {
+    pub nick: String,
+    pub bytes_per_sec: u64,
+}
 
 impl Store {
     /// Stores the bytes the assignment uploaded since its previous report
@@ -116,6 +126,47 @@ impl Store {
     pub fn worker_upload_rates(&self, now: i64) -> Result<HashMap<String, i64>, StoreError> {
         let c = self.read();
         self.upload_rates_in(&c, now)
+    }
+
+    /// Collaborators by what they uploaded over the last hour, highest first,
+    /// adding up the computers of each nick. It counts bytes as they are sent,
+    /// not when a file is finished, so a manual upload counts only if the app
+    /// reports it while it runs (0.1.56 or later). Computers without a nick
+    /// are left out: together they would look like one very fast person.
+    pub(super) fn fastest_last_hour(&self, now: i64) -> Result<Vec<HourSpeed>, StoreError> {
+        let c = self.read();
+        let mut st = c.prepare_cached(
+            "SELECT w.nick_key, w.nick, w.last_seen, s.bytes
+             FROM (SELECT worker_id, SUM(bytes) AS bytes FROM worker_upload_samples
+                   WHERE at > ?1 AND at <= ?2 GROUP BY worker_id) s
+             JOIN workers w ON w.id = s.worker_id
+             WHERE w.nick_key IS NOT NULL AND w.nick IS NOT NULL",
+        )?;
+        let mut rows = st.query([now - HOUR_SECS, now])?;
+        // nick key → (nick of the most recently seen computer, when, bytes)
+        let mut people: HashMap<String, (String, i64, u64)> = HashMap::new();
+        while let Some(r) = rows.next()? {
+            let (nick, seen): (String, i64) = (r.get(1)?, r.get(2)?);
+            let bytes = r.get::<_, i64>(3)?.max(0) as u64;
+            let e = people
+                .entry(r.get(0)?)
+                .or_insert_with(|| (nick.clone(), seen, 0));
+            if seen > e.1 {
+                (e.0, e.1) = (nick, seen);
+            }
+            e.2 = e.2.saturating_add(bytes);
+        }
+        let mut people: Vec<_> = people.into_iter().collect();
+        people.sort_by(|(ka, a), (kb, b)| b.2.cmp(&a.2).then(ka.cmp(kb)));
+        Ok(people
+            .into_iter()
+            .map(|(_, (nick, _, bytes))| HourSpeed {
+                nick,
+                bytes_per_sec: bytes / HOUR_SECS as u64,
+            })
+            // less than 0,01 MB/s would show as 0
+            .filter(|f| f.bytes_per_sec >= 10_000)
+            .collect())
     }
 
     pub(super) fn upload_rates_in(

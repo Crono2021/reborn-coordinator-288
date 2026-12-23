@@ -109,7 +109,7 @@ export const api = {
   nzbUrl: (id: string) => `/api/v1/admin/nzbs/${encodeURIComponent(id)}`,
   exportUrl: () => `/api/v1/admin/export`,
   settings: () => req<Settings>("GET", "/settings"),
-  saveSettings: (b: { telegram_bot_token?: string; telegram_chat_id?: string; telegram_stats_chat_id?: string; telegram_stats_topic_id?: string; telegram_stats_options?: StatsOptions; latest_worker_version?: string; min_worker_version?: string; community_visible?: boolean; tmdb_api_key?: string; dispatch_mix?: string }) =>
+  saveSettings: (b: { telegram_bot_token?: string; telegram_chat_id?: string; telegram_stats_bot_token?: string; telegram_stats_chat_id?: string; telegram_stats_topic_id?: string; telegram_stats_options?: StatsOptions; latest_worker_version?: string; min_worker_version?: string; community_visible?: boolean; tmdb_api_key?: string; dispatch_mix?: string }) =>
     req("POST", "/settings", b),
   resetUnavailable: (kind: "movie" | "series", apply: boolean) =>
     req<{ jobs: number; applied: boolean }>("POST", "/jobs/reset-unavailable", { kind, apply }),
@@ -190,12 +190,16 @@ export interface StatsOptions {
   now: boolean;
   top_contents: boolean;
   gains: boolean;
+  /** Second ranking, of the last hour, and its places. */
   fastest: boolean;
+  fastest_top: number;
 }
 
 export interface Settings {
   telegram_chat_id: string | null;
   telegram_token_set: boolean;
+  /** The summary has its own bot; otherwise the NZB backup's posts it. */
+  telegram_stats_token_set: boolean;
   /** Group and forum topic of the Telegram summary. */
   telegram_stats_chat_id: string | null;
   telegram_stats_topic_id: string | null;

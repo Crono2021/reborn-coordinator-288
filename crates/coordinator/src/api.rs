@@ -1509,6 +1509,8 @@ struct SettingsView {
     telegram_chat_id: Option<String>,
     /// Whether a bot token is stored (the token itself is never returned).
     telegram_token_set: bool,
+    /// Whether the summary has its own bot (its token is never returned).
+    telegram_stats_token_set: bool,
     /// Group and forum topic of the Telegram summary (D41).
     telegram_stats_chat_id: Option<String>,
     telegram_stats_topic_id: Option<String>,
@@ -1542,6 +1544,7 @@ async fn get_settings(State(st): State<Shared>) -> ApiResult<Json<SettingsView>>
                     tmdb_error: s.setting(crate::tmdb::KEY_LAST_ERROR)?,
                     telegram_chat_id: s.setting(KEY_CHAT)?,
                     telegram_token_set: s.setting(KEY_TOKEN)?.is_some(),
+                    telegram_stats_token_set: s.setting(crate::stats_report::KEY_TOKEN)?.is_some(),
                     telegram_stats_chat_id: s.setting(crate::stats_report::KEY_CHAT)?,
                     telegram_stats_topic_id: s.setting(crate::stats_report::KEY_TOPIC)?,
                     telegram_stats_options: crate::stats_report::Options::load(s)?,
@@ -1570,6 +1573,8 @@ struct SettingsBody {
     /// Absent = keep; empty = remove.
     telegram_bot_token: Option<String>,
     telegram_chat_id: Option<String>,
+    /// Absent = keep; empty = remove (the NZB backup's bot posts it).
+    telegram_stats_bot_token: Option<String>,
     /// Absent = keep; empty = remove.
     telegram_stats_chat_id: Option<String>,
     telegram_stats_topic_id: Option<String>,
@@ -1617,10 +1622,17 @@ async fn save_settings(
     {
         return Err(bad("invalid Telegram chat id"));
     }
-    let (stats_chat, stats_topic) = (
+    let (stats_token, stats_chat, stats_topic) = (
+        norm(b.telegram_stats_bot_token),
         norm(b.telegram_stats_chat_id),
         norm(b.telegram_stats_topic_id),
     );
+    if let Some(t) = &stats_token
+        && !t.is_empty()
+        && !valid_bot_token(t)
+    {
+        return Err(bad("invalid Telegram bot token for the summary"));
+    }
     if let Some(c) = &stats_chat
         && !c.is_empty()
         && !valid_chat_id(c)
@@ -1669,6 +1681,7 @@ async fn save_settings(
             for (k, v) in [
                 (KEY_TOKEN, token),
                 (KEY_CHAT, chat),
+                (crate::stats_report::KEY_TOKEN, stats_token),
                 (crate::stats_report::KEY_CHAT, stats_chat),
                 (crate::stats_report::KEY_TOPIC, stats_topic),
                 (crate::stats_report::KEY_OPTIONS, stats_options),

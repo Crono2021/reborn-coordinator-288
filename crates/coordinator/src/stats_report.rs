@@ -1,11 +1,12 @@
 //! Community summary posted to a Telegram group, optionally to one forum
-//! topic: published contents, total uploaded and the first ones of the
-//! ranking, with what changed since the previous summary.
+//! topic: published contents, total uploaded, the first ones of the all-time
+//! ranking with what changed since the previous summary, and the fastest ones
+//! of the last hour.
 //!
 //! Configured from the admin panel: chat and topic, at which hours it is sent
-//! (Madrid time) and what it says ([`Options`]). It reuses the bot token of
-//! the NZB backup. Without a chat id the task stays idle. Sending never
-//! affects the rest of the coordinator: failures are only logged.
+//! (Madrid time) and what it says ([`Options`]). It has its own bot token or,
+//! without one, uses the NZB backup's. Without a chat id the task stays idle.
+//! Sending never affects the rest of the coordinator: failures are only logged.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use crate::store::{CommunitySnapshot, Store, StoreError};
 use crate::telegram::{TelegramClient, TelegramConfig};
 
+/// Bot that posts the summary; absent = the NZB backup's.
+pub const KEY_TOKEN: &str = "telegram_stats_bot_token";
 /// Group (or channel) that receives the summary.
 pub const KEY_CHAT: &str = "telegram_stats_chat_id";
 /// Forum topic inside that group (`message_thread_id`); absent = general.
@@ -51,8 +54,11 @@ pub struct Options {
     pub top_contents: bool,
     /// What changed since the previous summary: `(+…)` and ⬆️.
     pub gains: bool,
-    /// Who uploaded the most since the previous summary.
+    /// Second ranking: the fastest ones of the last hour. A coordinator up to
+    /// 0.1.65 reads this as its line with the first one only.
     pub fastest: bool,
+    /// Places of that second ranking.
+    pub fastest_top: u8,
 }
 
 impl Default for Options {
@@ -66,6 +72,7 @@ impl Default for Options {
             top_contents: true,
             gains: true,
             fastest: true,
+            fastest_top: 5,
         }
     }
 }
@@ -84,7 +91,10 @@ impl Options {
         }
         self.hours.sort_unstable();
         self.hours.dedup();
-        if self.top > MAX_TOP {
+        if self.fastest_top == 0 {
+            self.fastest = false;
+        }
+        if self.top > MAX_TOP || self.fastest_top > MAX_TOP {
             return Err("the summary shows at most 20 places of the ranking");
         }
         if self.top == 0 && !(self.contents || self.uploaded || self.now || self.fastest) {
@@ -146,10 +156,13 @@ pub struct StatsConfig {
     pub topic: Option<i64>,
 }
 
-/// Bot token (shared with the NZB backup) plus the summary's chat and topic.
+/// The summary's bot token (its own, or else the NZB backup's), chat and topic.
 pub fn config(s: &Store) -> Result<Option<StatsConfig>, StoreError> {
-    let (Some(token), Some(chat)) = (s.setting(crate::telegram::KEY_TOKEN)?, s.setting(KEY_CHAT)?)
-    else {
+    let token = match s.setting(KEY_TOKEN)? {
+        Some(own) => Some(own),
+        None => s.setting(crate::telegram::KEY_TOKEN)?,
+    };
+    let (Some(token), Some(chat)) = (token, s.setting(KEY_CHAT)?) else {
         return Ok(None);
     };
     Ok(Some(StatsConfig {
@@ -239,6 +252,11 @@ fn size(b: u64) -> String {
     format!("{b} B")
 }
 
+/// Always in MB/s, so the figures of a list can be compared at a glance.
+fn speed(bytes_per_sec: u64) -> String {
+    format!("{:.2} MB/s", bytes_per_sec as f64 / 1e6).replace('.', ",")
+}
+
 /// Always in terabytes, since that is what the group compares.
 fn terabytes(b: u64) -> String {
     format!("{:.2} TB", b as f64 / 1e12).replace('.', ",")
@@ -264,6 +282,15 @@ fn local_time(now: i64) -> String {
 fn blank_line(s: &mut String) {
     while !s.ends_with("\n\n") {
         s.push('\n');
+    }
+}
+
+fn place(position: usize) -> String {
+    match position {
+        1 => "🥇".into(),
+        2 => "🥈".into(),
+        3 => "🥉".into(),
+        n => format!("{n}."),
     }
 }
 
@@ -334,20 +361,15 @@ pub fn render(
         .collect();
     if options.top > 0 {
         blank_line(&mut s);
-        s.push_str(&format!("🏆 <b>Top {}</b>\n", options.top));
+        s.push_str(&format!("🏆 <b>Top {} histórico</b>\n", options.top));
         if top.is_empty() {
             s.push_str("Aún no ha subido nadie. ¿Quién abre el marcador?");
         }
     }
     for (key, e) in &top {
-        let place = match e.position {
-            1 => "🥇".to_string(),
-            2 => "🥈".to_string(),
-            3 => "🥉".to_string(),
-            n => format!("{n}."),
-        };
         s.push_str(&format!(
-            "{place} <b>{}</b> — {}",
+            "{} <b>{}</b> — {}",
+            place(e.position as usize),
             name(e),
             terabytes(e.bytes_uploaded)
         ));
@@ -367,30 +389,19 @@ pub fn render(
         s.push('\n');
     }
 
-    // Who gained the most since the previous summary. Nobody can gain more than the whole
-    // community did, and without a baseline for an entry its gain is unknown.
-    if let Some(p) = prev.filter(|_| options.fastest) {
-        let community = snap.total_bytes_uploaded.saturating_sub(p.total_bytes);
-        let best = snap
-            .ranking_with_keys()
-            .iter()
-            .filter_map(|(k, e)| {
-                let before = match p.ranking.get(k) {
-                    Some(b) => b.bytes,
-                    None if p.complete => 0,
-                    None => return None,
-                };
-                let gained = e.bytes_uploaded.saturating_sub(before).min(community);
-                (gained > 0).then_some((gained, e))
-            })
-            .max_by_key(|(g, e)| (*g, std::cmp::Reverse(e.position)));
-        if let Some((gained, e)) = best {
-            blank_line(&mut s);
+    if options.fastest {
+        blank_line(&mut s);
+        s.push_str("⚡ <b>Más rápidos de la última hora</b>\n");
+        if snap.fastest.is_empty() {
+            s.push_str("Nadie ha subido en la última hora.");
+        }
+        let shown = snap.fastest.iter().take(options.fastest_top.into());
+        for (i, f) in shown.enumerate() {
             s.push_str(&format!(
-                "🔥 Más rápido desde las {}: <b>{}</b> (+{})",
-                local_time(p.hour),
-                name(e),
-                size(gained)
+                "{} <b>{}</b> — {}\n",
+                place(i + 1),
+                escape(&f.nick),
+                speed(f.bytes_per_sec)
             ));
         }
     }
@@ -564,6 +575,14 @@ mod tests {
         let o = o.checked().unwrap();
         assert_eq!((o.hours.as_slice(), o.top), (&[8, 22][..], 20));
         assert!(o.contents && o.fastest, "the rest keeps its default");
+        assert_eq!(o.fastest_top, 5, "saved before the second ranking");
+        let off: Options = serde_json::from_str(r#"{"fastest":false}"#).unwrap();
+        assert!(!off.checked().unwrap().fastest, "it stays off");
+        let none = Options {
+            fastest_top: 0,
+            ..Default::default()
+        };
+        assert!(!none.checked().unwrap().fastest);
         let bad = |f: fn(&mut Options)| {
             let mut o = Options::default();
             f(&mut o);

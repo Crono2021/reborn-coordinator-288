@@ -752,7 +752,11 @@ async fn telegram_summary_options_over_http() {
         .await
         .unwrap();
     assert_eq!(saved().await, now);
-    for bad in [json!({"hours": [24]}), json!({"top": 50})] {
+    for bad in [
+        json!({"hours": [24]}),
+        json!({"top": 50}),
+        json!({"fastest_top": 21}),
+    ] {
         let r = post("/settings", json!({"telegram_stats_options": bad}))
             .await
             .unwrap();

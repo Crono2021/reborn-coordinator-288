@@ -228,6 +228,7 @@ async fn completed_nzbs_are_backed_up_to_telegram() {
     for bad in [
         json!({"telegram_bot_token": "nope"}),
         json!({"telegram_chat_id": "a b"}),
+        json!({"telegram_stats_bot_token": "nope"}),
         json!({"latest_worker_version": "x"}),
     ] {
         let r = e.admin_post("/settings").json(&bad).send().await.unwrap();
@@ -247,6 +248,22 @@ async fn completed_nzbs_are_backed_up_to_telegram() {
         !s.to_string().contains(TOKEN),
         "the token is never returned"
     );
+
+    // the summary's own bot, apart from the backup's
+    let own = format!("9{TOKEN}");
+    for (value, set) in [(own.as_str(), true), ("", false)] {
+        let r = e
+            .admin_post("/settings")
+            .json(&json!({"telegram_stats_bot_token": value}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 204);
+        let s = e.admin_get("/settings").await;
+        assert_eq!(s["telegram_stats_token_set"], set);
+        assert_eq!(s["telegram_token_set"], true, "the backup's stays");
+        assert!(!s.to_string().contains(TOKEN), "never returned");
+    }
 
     // test message
     let r = e.admin_post("/telegram/test").send().await.unwrap();
