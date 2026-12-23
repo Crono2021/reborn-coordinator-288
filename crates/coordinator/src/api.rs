@@ -77,6 +77,8 @@ pub struct AppState {
     pub tmdb: Option<Arc<crate::tmdb::TmdbClient>>,
     /// Wakes the TMDB filler (new links, new key).
     pub tmdb_wake: Arc<tokio::sync::Notify>,
+    /// Telegram bots that talk (Ajustes → Bots).
+    pub bots: Option<Arc<crate::bots::Bots>>,
     /// The Telegram summary's options changed.
     stats_wake: Arc<tokio::sync::Notify>,
     /// Wakes the replica verifier (new NZB, new account, check-now).
@@ -1719,6 +1721,62 @@ async fn save_settings(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn bots(st: &Shared) -> ApiResult<Arc<crate::bots::Bots>> {
+    st.bots
+        .clone()
+        .ok_or_else(|| bad("Telegram bots unavailable"))
+}
+
+async fn list_bots(State(st): State<Shared>) -> ApiResult<Json<serde_json::Value>> {
+    let list = bots(&st)?.list().await?;
+    Ok(Json(
+        serde_json::json!({ "bots": list, "max": crate::bots::MAX_BOTS }),
+    ))
+}
+
+async fn save_bot(
+    State(st): State<Shared>,
+    Json(b): Json<crate::bots::BotInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let id = bots(&st)?.save(b).await?;
+    Ok(Json(serde_json::json!({ "id": id })))
+}
+
+async fn delete_bot(State(st): State<Shared>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    bots(&st)?.delete(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct BotTestBody {
+    bot: crate::bots::BotInput,
+    text: String,
+    /// Ask the reserve AI instead of the main one.
+    #[serde(default)]
+    reserve: bool,
+}
+
+/// What the bot would answer, without writing on Telegram.
+async fn test_bot(
+    State(st): State<Shared>,
+    Json(b): Json<BotTestBody>,
+) -> ApiResult<Json<crate::bots::TestAnswer>> {
+    let text = b.text.trim();
+    if text.is_empty() || text.chars().count() > 2_000 {
+        return Err(bad("write a message of at most 2000 characters"));
+    }
+    Ok(Json(bots(&st)?.test(b.bot, text, b.reserve).await?))
+}
+
+async fn check_bot_telegram(
+    State(st): State<Shared>,
+    Json(b): Json<crate::bots::BotInput>,
+) -> ApiResult<Json<crate::bots::TelegramCheck>> {
+    let r = bots(&st)?.check_telegram(b).await?;
+    r.map(Json)
+        .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, "telegram", e))
+}
+
 /// Checks the stored TMDB key with one request.
 async fn tmdb_test(State(st): State<Shared>) -> ApiResult<StatusCode> {
     let client = st
@@ -2540,6 +2598,10 @@ pub fn router(state: Shared) -> Router {
         .route("/telegram/test", post(telegram_test))
         .route("/telegram/stats-test", post(telegram_stats_test))
         .route("/telegram/stats-preview", post(telegram_stats_preview))
+        .route("/bots", get(list_bots).post(save_bot))
+        .route("/bots/test", post(test_bot))
+        .route("/bots/check-telegram", post(check_bot_telegram))
+        .route("/bots/{id}", delete(delete_bot))
         .route("/tmdb/test", post(tmdb_test))
         .route("/home", get(home))
         .route("/update", get(admin_update_status))
@@ -2600,9 +2662,19 @@ pub fn state_with_tmdb(
         Ok(rows) => public_keys.seed_grabs(today, rows.into_iter().map(|(id, u)| (id, u.grabs))),
         Err(e) => tracing::error!(error = %e, "could not load today's API key usage"),
     }
+    let bots = crate::bots::Bots::new(
+        store.clone(),
+        cfg.offline_after_secs,
+        cfg.telegram.clone(),
+        Default::default(),
+    )
+    .map_err(|e| tracing::error!(error = %e, "Telegram bots unavailable"))
+    .ok()
+    .map(Arc::new);
     Arc::new(AppState {
         store,
         cfg,
+        bots,
         indexers,
         candidates: Mutex::new(HashMap::new()),
         limiter: Default::default(),

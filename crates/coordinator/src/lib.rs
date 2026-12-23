@@ -5,6 +5,7 @@
 pub mod admin_ui;
 pub mod advert;
 pub mod api;
+pub mod bots;
 pub mod external_nzb;
 pub mod identify;
 pub mod media;

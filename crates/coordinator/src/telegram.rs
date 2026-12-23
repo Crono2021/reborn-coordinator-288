@@ -469,6 +469,76 @@ impl TelegramClient {
         self.call(&cfg.chat_id, req).await
     }
 
+    /// Calls a method of the bot API that does not write in a chat (or whose
+    /// message does not count, like «typing…»), and returns its result.
+    pub async fn method(
+        &self,
+        token: &Secret,
+        method: &str,
+        body: &serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, TelegramError> {
+        // The URL contains the bot token: it never reaches an error.
+        let r = self
+            .http
+            .post(format!(
+                "{}/bot{}/{method}",
+                self.endpoint.api_base.trim_end_matches('/'),
+                token.expose()
+            ))
+            .json(body)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|e| TelegramError::Network(e.without_url().to_string()))?;
+        let status = r.status().as_u16();
+        let retry_after = retry_after_header(r.headers());
+        let mut body: serde_json::Value = r
+            .json()
+            .await
+            .map_err(|_| TelegramError::Network("could not parse Telegram response".into()))?;
+        if status == 200 && body["ok"] == true {
+            return Ok(body["result"].take());
+        }
+        if status == 429 {
+            let wait = body["parameters"]["retry_after"].as_u64().or(retry_after);
+            return Err(TelegramError::RateLimited(wait.unwrap_or(30).max(1)));
+        }
+        let desc: String = body["description"]
+            .as_str()
+            .unwrap_or("unknown error")
+            .chars()
+            .take(200)
+            .collect();
+        let e = format!("HTTP {status}: {}", reborn_core::redact(&desc));
+        if status >= 500 {
+            Err(TelegramError::Network(e))
+        } else {
+            Err(TelegramError::Rejected(e))
+        }
+    }
+
+    /// Answers a message of the chat, as plain text.
+    pub async fn send_reply(
+        &self,
+        cfg: &TelegramConfig,
+        topic: Option<i64>,
+        reply_to: i64,
+        text: &str,
+    ) -> Result<(), TelegramError> {
+        let mut body = serde_json::json!({
+            "chat_id": cfg.chat_id,
+            "text": text,
+            "link_preview_options": { "is_disabled": true },
+            "reply_parameters": { "message_id": reply_to, "allow_sending_without_reply": true },
+        });
+        if let Some(topic) = topic {
+            body["message_thread_id"] = topic.into();
+        }
+        let req = self.http.post(self.url(cfg, "sendMessage")).json(&body);
+        self.call(&cfg.chat_id, req).await
+    }
+
     pub async fn send_document(
         &self,
         cfg: &TelegramConfig,

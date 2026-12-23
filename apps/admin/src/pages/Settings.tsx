@@ -1,6 +1,7 @@
-import { Bot, Film, KeyRound, Monitor, Pencil, Plus, ShieldCheck, Trash } from "lucide-react";
+import { Bot, Film, KeyRound, MessagesSquare, Monitor, Pencil, Plus, ShieldCheck, Trash } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import BotsCard from "../components/BotsCard";
 import EnrollCard from "../components/EnrollCard";
 import StatsReport from "../components/StatsReport";
 import { Button, Card, Chip, Input, Label, Notice, SectionTitle, Select, Status } from "../components/ui";
@@ -518,6 +519,10 @@ export default function SettingsPage() {
             )}
           </div>
         </Card>
+      </Group>
+
+      <Group icon={MessagesSquare} title={t("bots.group")}>
+        <BotsCard />
       </Group>
 
       <Group icon={KeyRound} title={t("settings.groupAccess")}>

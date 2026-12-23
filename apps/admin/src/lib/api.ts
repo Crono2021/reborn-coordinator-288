@@ -8,6 +8,82 @@ export class ApiError extends Error {
   }
 }
 
+/** The coordinator also knows groq, openrouter and mistral; the panel only
+ * offers Cloudflare for now. */
+export type AiProvider = "cloudflare" | "groq" | "openrouter" | "mistral";
+export type Reasoning = "off" | "low" | "medium" | "high";
+
+export interface BotOptions {
+  name: string;
+  enabled: boolean;
+  chat_id: string;
+  topic_id: number | null;
+  reply_to: "mentions" | "everyone";
+  /** Chance (%) of joining in without being called. */
+  spontaneous: number;
+  /** Seconds it takes to answer, more or less. */
+  delay_secs: number;
+  personality: string;
+  faq: string;
+  memory: number;
+  /** Answers a day (0 = no limit). */
+  per_person: number;
+  per_day: number;
+  see_stats: boolean;
+  see_catalog: boolean;
+}
+
+export interface AiInput {
+  provider: AiProvider;
+  account_id: string;
+  api_key: string;
+  model: string;
+  reasoning: Reasoning;
+}
+
+export interface BotInput extends BotOptions {
+  id?: string;
+  telegram_token: string;
+  primary: AiInput;
+  backup: AiInput | null;
+}
+
+type AiView = Omit<AiInput, "api_key"> & { key_set: boolean };
+
+export interface TalkingBot extends BotOptions {
+  id: string;
+  telegram_token_set: boolean;
+  primary: AiView;
+  backup: AiView | null;
+  /** Spent today of the 10,000 free ones of its Cloudflare account. */
+  neurons_today: number | null;
+  status: {
+    username: string | null;
+    listening: boolean;
+    telegram_error: string | null;
+    ai_error: string | null;
+    answers_today: number;
+    backup_today: number;
+    seen_chats: { id: string; title: string }[];
+  };
+}
+
+export interface BotTestAnswer {
+  ok: boolean;
+  text: string | null;
+  error: { kind: "auth" | "quota" | "busy" | "rejected" | "network" | "empty"; detail: string } | null;
+  millis: number;
+  /** Spent of Cloudflare's 10,000 a day. */
+  neurons: number | null;
+}
+
+export interface BotTelegramCheck {
+  username: string;
+  reads_all: boolean;
+  chat_title: string | null;
+  chat_error: string | null;
+}
+
 async function req<T>(method: string, path: string, body?: unknown, raw = false): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined && !raw) headers["content-type"] = "application/json";
@@ -118,6 +194,13 @@ export const api = {
   /** The summary these options would send now (nothing is sent or saved). */
   telegramStatsPreview: (o: StatsOptions) => req<{ html: string }>("POST", "/telegram/stats-preview", o),
   tmdbTest: () => req("POST", "/tmdb/test"),
+  bots: () => req<{ bots: TalkingBot[]; max: number }>("GET", "/bots"),
+  /** Without `id` it is a new bot; empty secrets keep the saved ones. */
+  saveBot: (b: BotInput) => req<{ id: string }>("POST", "/bots", b),
+  deleteBot: (id: string) => req("DELETE", `/bots/${encodeURIComponent(id)}`),
+  /** What it would answer; writes nothing on Telegram. */
+  testBot: (bot: BotInput, text: string, reserve: boolean) => req<BotTestAnswer>("POST", "/bots/test", { bot, text, reserve }),
+  checkBotTelegram: (bot: BotInput) => req<BotTelegramCheck>("POST", "/bots/check-telegram", bot),
   replicaAccounts: () => req<{ accounts: ReplicaAccount[]; max_accounts: number }>("GET", "/replica-accounts"),
   saveReplicaAccount: (input: ReplicaAccountInput) =>
     req<{ account: ReplicaAccount }>("POST", "/replica-accounts", input),

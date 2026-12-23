@@ -58,6 +58,19 @@ finalización del trabajo; los fallos quedan como eventos `telegram_failed`.
 NZB de más de 50 MB (límite de Telegram) se anuncian con un mensaje de texto.
 Requiere salida HTTPS hacia `api.telegram.org`.
 
+## Bots que hablan en Telegram (opcional)
+
+En el panel → *Ajustes* → *Bots*: cada bot tiene su token de Telegram, su clave
+y Account ID de Cloudflare Workers AI, su modelo, su grupo, su personalidad y su
+FAQ. Contesta en el grupo cuando lo mencionan (o siempre) y solo consulta: no
+cambia nada del coordinador. Las claves se guardan en la base de datos del
+coordinador y el panel nunca las devuelve. Los mensajes que lee para contestar,
+con el nombre de quien escribe, se envían a Cloudflare; la conversación se
+recuerda solo en memoria. El panel enseña cuánto han gastado hoy los bots de lo
+gratis de Cloudflare (no cuenta lo que gaste esa cuenta en otros sitios). No uses el mismo token en dos bots ni en otro programa
+que lea mensajes. Requiere salida HTTPS hacia `api.telegram.org` y
+`api.cloudflare.com`.
+
 ## Verificación de réplicas Usenet (opcional)
 
 La comprobación de Omicron se activa automáticamente al detectar cuentas
