@@ -323,11 +323,12 @@ fn the_fastest_ones() {
     };
     let text = |now, n| {
         let o = only(n);
-        let snap = stats_report::report(&s, &o, OFFLINE, now).unwrap();
+        let snap = stats_report::report(&s, &o, None, OFFLINE, now).unwrap();
         stats_report::render(&snap, None, now, &o)
     };
     assert!(
-        text(T0, 5).ends_with("Top más rápidos</b>\nNadie ha subido en este rato."),
+        text(T0, 5)
+            .ends_with("⚡ <b>Más rápidos desde las 09:00</b>\nNadie ha subido en este rato."),
         "{}",
         text(T0, 5)
     );
@@ -349,7 +350,7 @@ fn the_fastest_ones() {
     upload(&s, &anon, 720 * GB, T0 - 20);
 
     let shown = text(T0, 5);
-    let (_, list) = shown.split_once("Top más rápidos</b>\n").unwrap();
+    let (_, list) = shown.split_once("desde las 09:00</b>\n").unwrap();
     let list = list.to_lowercase();
     assert_eq!(
         list,
@@ -407,7 +408,7 @@ fn two_full_rankings_fit_in_a_message() {
         fastest_top: 20,
         ..Default::default()
     };
-    let snap = stats_report::report(&s, &all, OFFLINE, T0 + SLOT).unwrap();
+    let snap = stats_report::report(&s, &all, Some(&prev), OFFLINE, T0 + SLOT).unwrap();
     let text = stats_report::render(&snap, Some(&prev), T0 + SLOT, &all);
     assert_eq!(text.matches("20. <b>").count(), 2, "{text}");
     assert!(text.encode_utf16().count() < 4_096, "{}", text.len());
@@ -432,10 +433,10 @@ fn the_summary_can_have_its_own_bot() {
     assert_eq!(bot().as_deref(), Some("own"));
 }
 
-/// After the update, the last summary of the hourly coordinator is still a
-/// baseline if it is newer than the previous slot; an older one is not.
+/// The gains count from the last scheduled summary whatever the hours are now
+/// and however long ago it was, and the message says since when.
 #[test]
-fn an_hourly_baseline_still_gives_gains_until_the_previous_slot() {
+fn the_gains_say_since_when() {
     let s = store();
     links(&s, 2);
     let w = worker(&s, "a", Some("marta"));
@@ -448,11 +449,116 @@ fn an_hourly_baseline_still_gives_gains_until_the_previous_slot() {
     let text = stats_report::render(&snap, Some(&hourly), T0 + 1, &top3());
     assert!(text.contains("Subido: <b>2,00 TB</b> (+1,00 TB)"), "{text}");
 
-    // one from before yesterday's 22:00 is too old
-    let mut old = hourly;
-    old.hour = T0 - SLOT - 3600;
-    let text = stats_report::render(&snap, Some(&old), T0 + 1, &top3());
-    assert!(!text.contains("(+"), "{text}");
+    let at = |hour, now, options: &Options| {
+        let prev = Previous {
+            hour,
+            ..hourly.clone()
+        };
+        stats_report::render(&snap, Some(&prev), now, options)
+    };
+    let every = |n: usize| Options {
+        hours: (0..24).step_by(n).collect(),
+        ..top3()
+    };
+    let by_hand = Options {
+        hours: vec![],
+        ..top3()
+    };
+    let head = "📊 <b>Reborn · 10:00</b>\n<i>Entre paréntesis, lo nuevo desde";
+    for options in [top3(), every(1), every(6), by_hand] {
+        for (hour, since) in [
+            (T0 - 3_600, "las 09:00"),
+            (T0 - 9 * 3_600, "la 01:00"),
+            (T0 - 10 * 3_600, "las 00:00"),
+            (T0 - 11 * 3_600, "ayer a las 23:00"),
+            (T0 - 24 * 3_600, "ayer a las 10:00"),
+            (T0 - 33 * 3_600, "ayer a la 01:00"),
+            (T0 - 35 * 3_600, "el 13/01 a las 23:00"),
+            (T0 - 20 * 86_400, "el 26/12/2026 a las 10:00"),
+        ] {
+            let text = at(hour, T0 + 1, &options);
+            assert!(
+                text.starts_with(&format!("{head} {since}</i>\n\n🎬 ")),
+                "{text}"
+            );
+            assert!(text.contains("(+1,00 TB)"), "{text}");
+        }
+    }
+
+    // Nothing to explain: no gains shown, none at all, or no summary before.
+    let plain = "📊 <b>Reborn · 10:00</b>\n\n🎬 ";
+    let off = Options {
+        gains: false,
+        ..top3()
+    };
+    assert!(at(T0 - 3_600, T0 + 1, &off).starts_with(plain));
+    let same = Previous::of(&snap, T0 - 3_600);
+    let text = stats_report::render(&snap, Some(&same), T0 + 1, &top3());
+    assert!(text.starts_with(plain) && !text.contains("(+"), "{text}");
+    assert!(stats_report::render(&snap, None, T0 + 1, &top3()).starts_with(plain));
+    // One from the future (the clock was wrong) is no baseline.
+    assert!(at(T0 + 3_600, T0 + 1, &top3()).starts_with(plain));
+}
+
+/// The fastest ones count from the same moment as the gains, also when sent
+/// by hand or after changing the hours, and speeds can be in bits.
+#[test]
+fn the_fastest_ones_since_the_last_summary() {
+    const GB: u64 = 1_000_000_000;
+    let s = store();
+    links(&s, 3);
+    let w = worker(&s, "a", Some("marta"));
+    let hourly = Options {
+        hours: (0..24).collect(),
+        ..Default::default()
+    };
+    let show = |hour, now, options: &Options| {
+        let prev = Previous {
+            hour,
+            ..Default::default()
+        };
+        let snap = stats_report::report(&s, options, Some(&prev), OFFLINE, now).unwrap();
+        stats_report::render(&snap, Some(&prev), now, options)
+    };
+    upload(&s, &w, 500 * GB, T0 - 1_800);
+    upload(&s, &w, 120 * GB, T0 + 600);
+    // By hand at 10:20: only what came after 10:00.
+    let text = show(T0, T0 + 1_200, &hourly);
+    assert!(text.contains("nuevo desde las 10:00</i>"), "{text}");
+    assert!(
+        text.contains("⚡ <b>Más rápidos desde las 10:00</b>\n🥇 <b>marta</b> — 100,00 MB/s"),
+        "{text}"
+    );
+    // A summary every hour after one of 6 hours ago.
+    let text = show(T0 - 5 * 3_600, T0 + 3_600, &hourly);
+    assert!(text.contains("nuevo desde las 05:00</i>"), "{text}");
+    assert!(
+        text.contains("Más rápidos desde las 05:00</b>\n🥇 <b>marta</b> — 28,70 MB/s"),
+        "{text}"
+    );
+    // A moment after a summary, at least five minutes: no absurd speeds.
+    let text = show(T0 + 595, T0 + 605, &hourly);
+    assert!(
+        text.contains("Más rápidos desde las 10:05</b>\n🥇 <b>marta</b> — 400,00 MB/s"),
+        "{text}"
+    );
+    // Uploads are remembered for 26 hours: longer ago, the last day.
+    let text = show(T0 - 5 * 86_400, T0 + 1_200, &hourly);
+    assert!(text.contains("nuevo desde el 10/01 a las 10:00"), "{text}");
+    assert!(
+        text.contains("Más rápidos desde ayer a las 10:20"),
+        "{text}"
+    );
+
+    let bits = Options {
+        bits: true,
+        now: true,
+        ..hourly
+    };
+    let text = show(T0, T0 + 1_200, &bits);
+    assert!(text.contains("<b>marta</b> — 800,00 Mb/s"), "{text}");
+    assert!(text.contains("subiendo a 0 b/s"), "{text}");
+    assert!(text.contains("Subido: <b>0,62 TB</b>"), "{text}");
 }
 
 #[test]

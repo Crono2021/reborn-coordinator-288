@@ -22,7 +22,7 @@ const PEAK_MIN_SPAN_SECS: i64 = 20;
 /// Samples older than this are deleted. The Telegram summary adds up the time
 /// between two summaries: a day at most (25 hours when the clocks go back),
 /// and one more hour so nothing is missing at the edge.
-const SAMPLE_RETENTION_SECS: i64 = 26 * 3_600;
+pub const SAMPLE_RETENTION_SECS: i64 = 26 * 3_600;
 
 /// Average upload speed of a collaborator over some time.
 #[derive(Debug, Clone, PartialEq, Eq)]

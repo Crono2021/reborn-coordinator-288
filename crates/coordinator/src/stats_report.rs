@@ -15,7 +15,9 @@ use std::time::Duration;
 use reborn_protocol::RankingEntry;
 use serde::{Deserialize, Serialize};
 
-use crate::store::{CommunitySnapshot, Store, StoreError};
+use crate::store::{
+    CommunitySnapshot, SAMPLE_RETENTION_SECS, SPEED_WINDOW_SECS, Store, StoreError,
+};
 use crate::telegram::{TelegramClient, TelegramConfig};
 
 /// Bot that posts the summary; absent = the NZB backup's.
@@ -52,13 +54,15 @@ pub struct Options {
     pub now: bool,
     /// Contents of each person in the ranking.
     pub top_contents: bool,
-    /// What changed since the previous summary: `(+…)` and ⬆️.
+    /// What changed since the last scheduled summary: `(+…)` and ⬆️.
     pub gains: bool,
     /// Second ranking: the fastest ones between two summaries. A coordinator up to
     /// 0.1.65 reads this as its line with the first one only.
     pub fastest: bool,
     /// Places of that second ranking.
     pub fastest_top: u8,
+    /// Speeds in bits (`Mb/s`) instead of bytes (`MB/s`). Sizes stay in bytes.
+    pub bits: bool,
 }
 
 impl Default for Options {
@@ -73,6 +77,7 @@ impl Default for Options {
             gains: true,
             fastest: true,
             fastest_top: 5,
+            bits: false,
         }
     }
 }
@@ -136,8 +141,9 @@ pub fn slot_start(now: i64, hours: &[u8]) -> i64 {
         .unwrap_or(now - now.rem_euclid(3600))
 }
 
-/// Seconds the ranking of the fastest ones covers: from one summary to the
-/// next, or the last day when they are only sent by hand.
+/// Seconds the ranking of the fastest ones covers while there is no previous
+/// summary to count from: from one slot to the next, or the last day when
+/// they are only sent by hand.
 pub fn fastest_window(now: i64, hours: &[u8]) -> i64 {
     if hours.is_empty() {
         return 86_400;
@@ -146,16 +152,34 @@ pub fn fastest_window(now: i64, hours: &[u8]) -> i64 {
     slot - slot_start(slot - 1, hours)
 }
 
-/// The figures these options need.
+/// The moment the figures of change count from: the last scheduled summary,
+/// however long ago it was and whatever the hours are now.
+fn baseline(prev: Option<&Previous>, now: i64) -> Option<&Previous> {
+    prev.filter(|p| p.hour <= now)
+}
+
+/// The moment the ranking of the fastest ones counts from: the same as the
+/// gains, unless the last summary is a moment ago (a few seconds give absurd
+/// speeds) or older than the uploads remembered.
+pub fn fastest_since(prev: Option<&Previous>, now: i64, hours: &[u8]) -> i64 {
+    match baseline(prev, now) {
+        Some(p) if now - p.hour <= SAMPLE_RETENTION_SECS => p.hour.min(now - SPEED_WINDOW_SECS),
+        Some(_) => now - 86_400,
+        None => now - fastest_window(now, hours),
+    }
+}
+
+/// The figures these options need. `prev` must be the one given to [`render`].
 pub fn report(
     s: &Store,
     options: &Options,
+    prev: Option<&Previous>,
     offline_after: i64,
     now: i64,
 ) -> Result<CommunitySnapshot, StoreError> {
     let mut snap = s.community_report(now, offline_after)?;
     if options.fastest {
-        snap.fastest = s.fastest_over(now, fastest_window(now, &options.hours))?;
+        snap.fastest = s.fastest_over(now, now - fastest_since(prev, now, &options.hours))?;
     }
     Ok(snap)
 }
@@ -276,9 +300,23 @@ fn size(b: u64) -> String {
     format!("{b} B")
 }
 
-/// Always in MB/s, so the figures of a list can be compared at a glance.
-fn speed(bytes_per_sec: u64) -> String {
-    format!("{:.2} MB/s", bytes_per_sec as f64 / 1e6).replace('.', ",")
+/// Always in MB/s (or Mb/s), so the figures of a list can be compared at a
+/// glance.
+fn speed(bytes_per_sec: u64, bits: bool) -> String {
+    let (n, unit) = if bits { (8.0, "Mb") } else { (1.0, "MB") };
+    format!("{:.2} {unit}/s", bytes_per_sec as f64 * n / 1e6).replace('.', ",")
+}
+
+/// The speed of everyone, in the unit that suits it: `1,23 GB/s`, `9,84 Gb/s`.
+fn total_speed(bytes_per_sec: u64, bits: bool) -> String {
+    if bits {
+        format!(
+            "{}/s",
+            size(bytes_per_sec.saturating_mul(8)).replace('B', "b")
+        )
+    } else {
+        format!("{}/s", size(bytes_per_sec))
+    }
 }
 
 /// Always in terabytes, since that is what the group compares.
@@ -299,6 +337,32 @@ fn local_time(now: i64) -> String {
     match jiff::tz::TimeZone::get(TIME_ZONE) {
         Ok(tz) => ts.to_zoned_datetime(tz).strftime("%H:%M").to_string(),
         Err(_) => ts.strftime("%H:%M UTC").to_string(),
+    }
+}
+
+/// «las 07:00», «ayer a las 22:00» or «el 21/12 a las 22:00», to follow
+/// «desde». It is the real moment, so it is right with any hours.
+fn since(then: i64, now: i64) -> String {
+    let tz = time_zone();
+    let local = |at| {
+        jiff::Timestamp::from_second(at)
+            .ok()
+            .map(|t| t.to_zoned_datetime(tz.clone()))
+    };
+    let (Some(then), Some(now)) = (local(then), local(now)) else {
+        return String::new();
+    };
+    let article = if then.hour() == 1 { "la" } else { "las" };
+    let time = format!("{article} {}", then.strftime("%H:%M"));
+    let (day, today) = (then.date(), now.date());
+    if day == today {
+        time
+    } else if today.yesterday().is_ok_and(|y| y == day) {
+        format!("ayer a {time}")
+    } else if day.year() == today.year() {
+        format!("el {} a {time}", day.strftime("%d/%m"))
+    } else {
+        format!("el {} a {time}", day.strftime("%d/%m/%Y"))
     }
 }
 
@@ -325,24 +389,17 @@ fn name(e: &RankingEntry) -> String {
     }
 }
 
-/// The message. `prev` gives the gains when it is from the previous slot or
-/// later (a summary saved by an hourly coordinator also counts).
+/// The message. `prev` is the last scheduled summary: the gains count from it.
 pub fn render(
     snap: &CommunitySnapshot,
     prev: Option<&Previous>,
     now: i64,
     options: &Options,
 ) -> String {
-    // Without hours the summaries are sent by hand: the last day counts.
-    let (previous_slot, slot) = if options.hours.is_empty() {
-        (now - 86_400, now)
-    } else {
-        let slot = slot_start(now, &options.hours);
-        (slot_start(slot - 1, &options.hours), slot)
-    };
-    let prev = prev.filter(|p| p.hour >= previous_slot && p.hour <= slot);
-    let gains = prev.filter(|_| options.gains);
-    let mut s = format!("📊 <b>Reborn · {}</b>\n\n", local_time(now));
+    let gains = baseline(prev, now).filter(|_| options.gains);
+    // Whether some `(+…)` is shown: only then is it explained.
+    let mut gained = false;
+    let mut s = String::new();
 
     if options.contents {
         let contents = snap.catalog.done + snap.manual_contents;
@@ -350,6 +407,7 @@ pub fn render(
         if let Some(p) = gains {
             let before = p.contents + p.manual_contents.unwrap_or(snap.manual_contents);
             if contents > before {
+                gained = true;
                 s.push_str(&format!(" (+{})", thousands(contents - before)));
             }
         }
@@ -363,6 +421,7 @@ pub fn render(
         if let Some(p) = gains
             && snap.total_bytes_uploaded > p.total_bytes
         {
+            gained = true;
             s.push_str(&format!(
                 " (+{})",
                 size(snap.total_bytes_uploaded - p.total_bytes)
@@ -372,9 +431,9 @@ pub fn render(
     }
     if options.now {
         s.push_str(&format!(
-            "🚀 Ahora: <b>{}</b> subiendo a {}/s\n",
+            "🚀 Ahora: <b>{}</b> subiendo a {}\n",
             thousands(snap.uploading_now() as u64),
-            size(snap.upload_bytes_per_sec)
+            total_speed(snap.upload_bytes_per_sec, options.bits)
         ));
     }
 
@@ -404,6 +463,7 @@ pub fn render(
         if let Some(b) = before
             && e.bytes_uploaded > b.bytes
         {
+            gained = true;
             s.push_str(&format!(" (+{})", size(e.bytes_uploaded - b.bytes)));
         }
         // climbed since the previous summary (or entered the remembered list)
@@ -415,7 +475,10 @@ pub fn render(
 
     if options.fastest {
         blank_line(&mut s);
-        s.push_str("⚡ <b>Top más rápidos</b>\n");
+        s.push_str(&format!(
+            "⚡ <b>Más rápidos desde {}</b>\n",
+            since(fastest_since(prev, now, &options.hours), now)
+        ));
         if snap.fastest.is_empty() {
             s.push_str("Nadie ha subido en este rato.");
         }
@@ -425,11 +488,18 @@ pub fn render(
                 "{} <b>{}</b> — {}\n",
                 place(i + 1),
                 escape(&f.nick),
-                speed(f.bytes_per_sec)
+                speed(f.bytes_per_sec, options.bits)
             ));
         }
     }
-    s.trim_end().to_string()
+    let mut head = format!("📊 <b>Reborn · {}</b>\n", local_time(now));
+    if let Some(p) = gains.filter(|_| gained) {
+        head.push_str(&format!(
+            "<i>Entre paréntesis, lo nuevo desde {}</i>\n",
+            since(p.hour, now)
+        ));
+    }
+    format!("{head}\n{}", s.trim())
 }
 
 fn previous(s: &Store) -> Result<Option<Previous>, StoreError> {
@@ -444,8 +514,9 @@ pub fn preview(
     offline_after: i64,
     now: i64,
 ) -> Result<String, StoreError> {
-    let snap = report(s, options, offline_after, now)?;
-    Ok(render(&snap, previous(s)?.as_ref(), now, options))
+    let prev = previous(s)?;
+    let snap = report(s, options, prev.as_ref(), offline_after, now)?;
+    Ok(render(&snap, prev.as_ref(), now, options))
 }
 
 /// Builds and sends the summary. `scheduled` summaries are sent at most
@@ -465,8 +536,9 @@ pub async fn send(
                 return Ok(None);
             };
             let options = Options::load(s)?;
-            let snap = report(s, &options, offline_after, now)?;
-            Ok(Some((cfg, previous(s)?, options, snap)))
+            let prev = previous(s)?;
+            let snap = report(s, &options, prev.as_ref(), offline_after, now)?;
+            Ok(Some((cfg, prev, options, snap)))
         })
         .await
         .map_err(|e| e.to_string())?;
@@ -547,6 +619,11 @@ mod tests {
         assert_eq!(thousands(1_234_567), "1.234.567");
         assert_eq!(size(1_500_000_000), "1,50 GB");
         assert_eq!(size(512), "512 B");
+        assert_eq!(speed(99_070_000, false), "99,07 MB/s");
+        assert_eq!(speed(99_070_000, true), "792,56 Mb/s");
+        assert_eq!(total_speed(695_530_000, false), "695,53 MB/s");
+        assert_eq!(total_speed(695_530_000, true), "5,56 Gb/s");
+        assert_eq!(total_speed(0, true), "0 b/s");
         assert_eq!(terabytes(123_450_000_000_000), "123,45 TB");
         assert_eq!(escape("<a&b>"), "&lt;a&amp;b&gt;");
         assert!(valid_topic_id("42"));
@@ -615,6 +692,7 @@ mod tests {
         assert_eq!((o.hours.as_slice(), o.top), (&[8, 22][..], 20));
         assert!(o.contents && o.fastest, "the rest keeps its default");
         assert_eq!(o.fastest_top, 5, "saved before the second ranking");
+        assert!(!o.bits, "saved before the choice: bytes");
         let off: Options = serde_json::from_str(r#"{"fastest":false}"#).unwrap();
         assert!(!off.checked().unwrap().fastest, "it stays off");
         let none = Options {

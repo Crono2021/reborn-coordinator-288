@@ -35,12 +35,16 @@ function Places({ id, label, help, value, onChange }: { id: string; label: strin
 
 const clock = (h: number) => `${String(h).padStart(2, "0")}:00`;
 
-/** The message's only tag is <b>, and names come escaped. */
+/** The message's only tags are <b> and <i>, not nested, and names come escaped. */
 function Message({ html }: { html: string }) {
   const text = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
   return (
     <div className="max-h-[44rem] overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-surface-2 p-3 text-sm">
-      {html.split(/<\/?b>/).map((part, i) => (i % 2 ? <b key={i}>{text(part)}</b> : text(part)))}
+      {html.split(/(<b>.*?<\/b>|<i>.*?<\/i>)/).map((part, i) => {
+        if (i % 2 === 0) return text(part);
+        const inner = text(part.slice(3, -4));
+        return part.startsWith("<b>") ? <b key={i}>{inner}</b> : <i key={i}>{inner}</i>;
+      })}
     </div>
   );
 }
@@ -110,6 +114,14 @@ export default function StatsReport({ value, onChange }: { value: StatsOptions; 
           value={value.fastest ? value.fastest_top : 0}
           onChange={(n) => onChange({ ...value, fastest: n > 0, fastest_top: n || value.fastest_top })}
         />
+        <div>
+          <Label htmlFor="tg-stats-speed">{t("settings.statsSpeed")}</Label>
+          <Select id="tg-stats-speed" value={value.bits ? "bits" : "bytes"} onChange={(e) => onChange({ ...value, bits: e.target.value === "bits" })}>
+            <option value="bytes">{t("settings.statsBytes")}</option>
+            <option value="bits">{t("settings.statsBits")}</option>
+          </Select>
+          <p className="mt-1 text-xs text-muted">{t("settings.statsSpeedHelp")}</p>
+        </div>
         <fieldset className="space-y-2">
           <legend className="mb-1 text-sm font-medium">{t("settings.statsLines")}</legend>
           {LINES.map((k) => (

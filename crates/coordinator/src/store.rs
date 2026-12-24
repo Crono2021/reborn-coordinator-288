@@ -892,7 +892,7 @@ pub use retention::{EVENTS_RETENTION_SECS, PruneStep, Pruned, RETENTION_SECS};
 pub use rounds::MAX_ROUNDS;
 pub(crate) use spools::FALLBACK;
 pub use tmdb::{MediaKey, WorkerActivity};
-pub use upload_speed::{AverageSpeed, SPEED_WINDOW_SECS};
+pub use upload_speed::{AverageSpeed, SAMPLE_RETENTION_SECS, SPEED_WINDOW_SECS};
 pub use uploaders::WorkerIdentity;
 
 /// Setting that hides the community view from workers (absent = shown).

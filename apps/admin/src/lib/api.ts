@@ -284,6 +284,8 @@ export interface StatsOptions {
   /** Second ranking, the fastest between two summaries, and its places. */
   fastest: boolean;
   fastest_top: number;
+  /** Speeds in bits (Mb/s) instead of bytes (MB/s). */
+  bits: boolean;
 }
 
 export interface Settings {
