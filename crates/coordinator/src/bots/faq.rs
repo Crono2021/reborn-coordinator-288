@@ -20,10 +20,15 @@ pub(super) fn fold(s: &str) -> String {
 /// Words that say something, cut to their first letters so that «subida»,
 /// «subidas» and «subido» are the same one.
 fn stems(s: &str) -> Vec<String> {
-    const COMMON: [&str; 26] = [
+    const COMMON: [&str; 81] = [
         "como", "para", "pero", "esta", "este", "esto", "cual", "donde", "cuando", "porque",
         "tengo", "tiene", "puedo", "puede", "hace", "hacer", "algo", "todo", "solo", "bien",
-        "gracias", "hola", "sobre", "desde", "quiero", "the",
+        "gracias", "hola", "sobre", "desde", "quiero", "the", "que", "los", "las", "una", "uno",
+        "unos", "unas", "del", "con", "por", "sin", "mas", "muy", "hay", "son", "ser", "fue",
+        "era", "han", "has", "eso", "esa", "ese", "esos", "esas", "nos", "les", "sus", "mis",
+        "tus", "tal", "ver", "vas", "voy", "van", "quien", "cuanto", "estoy", "estan", "tambien",
+        "ahora", "aqui", "alguien", "sabe", "buenas", "gente", "dice", "decir", "pone", "poner",
+        "sale", "salir", "and", "for", "you",
     ];
     let mut out: Vec<String> = fold(s)
         .split(|c: char| !c.is_alphanumeric())
@@ -117,6 +122,7 @@ mod tests {
         assert!(!r.contains("relleno") && !r.contains("Docker"), "{r}");
         assert!(relevant(&faq, "instalacion en docker", 1_000).contains("Sigue la guía."));
         assert_eq!(relevant(&faq, "jajaja qué crack", 1_000), "");
+        assert_eq!(relevant(&faq, "buenas gente, ¿qué tal?", 1_000), "");
     }
 
     #[test]
