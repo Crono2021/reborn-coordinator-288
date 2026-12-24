@@ -5,7 +5,7 @@ import { cn, Label, Select } from "./ui";
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
 const TOPS = [0, 3, 5, 10, 15, 20];
-const LINES = ["contents", "uploaded", "now", "top_contents", "gains"] as const;
+const LINES = ["contents", "uploaded", "now", "top_contents", "gains", "decimals"] as const;
 /** Shortcuts: one every n hours from midnight, the usual two, or none. */
 const PRESETS: [string, number[]][] = [
   ["statsEveryHour", HOURS],

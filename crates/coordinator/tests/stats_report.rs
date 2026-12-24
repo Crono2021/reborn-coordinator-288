@@ -67,10 +67,19 @@ fn upload(s: &Store, w: &str, bytes: u64, at: i64) {
     complete(s, w, &a, bytes, at);
 }
 
+/// With decimals, to check the exact figures.
+fn exact() -> Options {
+    Options {
+        decimals: true,
+        ..Default::default()
+    }
+}
+
 fn top3() -> Options {
     Options {
         top: 3,
         fastest: false,
+        decimals: true,
         ..Default::default()
     }
 }
@@ -288,7 +297,7 @@ async fn sends_to_the_topic_once_per_slot() {
             m["text"]
                 .as_str()
                 .unwrap()
-                .contains("🥇 <b>marta</b> — 2,00 TB")
+                .contains("🥇 <b>marta</b> — 2 TB")
         );
     }
 }
@@ -319,6 +328,7 @@ fn the_fastest_ones() {
         uploaded: false,
         fastest_top: n,
         hours: (0..24).collect(),
+        decimals: true,
         ..Default::default()
     };
     let text = |now, n| {
@@ -406,7 +416,7 @@ fn two_full_rankings_fit_in_a_message() {
         top: 20,
         now: true,
         fastest_top: 20,
-        ..Default::default()
+        ..exact()
     };
     let snap = stats_report::report(&s, &all, Some(&prev), OFFLINE, T0 + SLOT).unwrap();
     let text = stats_report::render(&snap, Some(&prev), T0 + SLOT, &all);
@@ -510,6 +520,7 @@ fn the_fastest_ones_since_the_last_summary() {
     let w = worker(&s, "a", Some("marta"));
     let hourly = Options {
         hours: (0..24).collect(),
+        decimals: true,
         ..Default::default()
     };
     let show = |hour, now, options: &Options| {
@@ -559,6 +570,18 @@ fn the_fastest_ones_since_the_last_summary() {
     assert!(text.contains("<b>marta</b> — 800,00 Mb/s"), "{text}");
     assert!(text.contains("subiendo a 0 b/s"), "{text}");
     assert!(text.contains("Subido: <b>0,62 TB</b>"), "{text}");
+
+    // The whole message without decimals, as it comes by default.
+    let clean = Options {
+        decimals: false,
+        bits: false,
+        top_contents: false,
+        ..bits
+    };
+    assert_eq!(
+        show(T0, T0 + 1_200, &clean),
+        "📊 <b>Reborn · 10:20</b>\n<i>Entre paréntesis, lo nuevo desde las 10:00</i>\n\n🎬 Contenidos: <b>2</b> (+2)\n💾 Subido: <b>620 GB</b> (+620 GB)\n🚀 Ahora: <b>0</b> subiendo a 0 MB/s\n\n🏆 <b>Top 10 histórico</b>\n🥇 <b>marta</b> — 620 GB ⬆️\n\n⚡ <b>Más rápidos desde las 10:00</b>\n🥇 <b>marta</b> — 100 MB/s"
+    );
 }
 
 #[test]
@@ -574,7 +597,7 @@ fn every_part_can_be_chosen() {
         }
     }
     let snap = s.community_report(T0 + 10, OFFLINE).unwrap();
-    let text = stats_report::render(&snap, None, T0 + 10, &Options::default());
+    let text = stats_report::render(&snap, None, T0 + 10, &exact());
     assert!(text.contains("🏆 <b>Top 10 histórico</b>"), "{text}");
     assert!(
         text.contains("🥉 <b>w2</b> — 98,00 TB · 1 contenidos\n4. <b>w3</b>"),
@@ -608,7 +631,7 @@ fn every_part_can_be_chosen() {
     let all = Options {
         top: 20,
         now: true,
-        ..Default::default()
+        ..exact()
     };
     let text = stats_report::render(&snap, Some(&prev), T0 + SLOT, &all);
     assert!(text.contains("🚀 Ahora: <b>1</b> subiendo a "), "{text}");
@@ -624,7 +647,7 @@ fn every_part_can_be_chosen() {
         top_contents: false,
         gains: false,
         fastest: false,
-        ..Default::default()
+        ..exact()
     };
     let text = stats_report::render(&snap, Some(&prev), T0 + SLOT, &few);
     assert_eq!(

@@ -63,6 +63,8 @@ pub struct Options {
     pub fastest_top: u8,
     /// Speeds in bits (`Mb/s`) instead of bytes (`MB/s`). Sizes stay in bytes.
     pub bits: bool,
+    /// Two decimals in sizes and speeds.
+    pub decimals: bool,
 }
 
 impl Default for Options {
@@ -78,6 +80,7 @@ impl Default for Options {
             fastest: true,
             fastest_top: 5,
             bits: false,
+            decimals: false,
         }
     }
 }
@@ -289,12 +292,26 @@ fn thousands(n: u64) -> String {
     out
 }
 
-/// Decimal sizes with a comma (`1,23 TB`), as written in Spanish.
-fn size(b: u64) -> String {
-    const U: [(&str, f64); 4] = [("TB", 1e12), ("GB", 1e9), ("MB", 1e6), ("KB", 1e3)];
+/// `n` in units of `scale`, rounded: `1.248`.
+fn whole(n: u64, scale: u64) -> String {
+    thousands(n.saturating_add(scale / 2) / scale)
+}
+
+/// Sizes as written in Spanish: `1,23 TB` with decimals. Without them, below
+/// 10 TB they are in GB (`2.490 GB`): «2 TB» would say too little.
+fn size(b: u64, decimals: bool) -> String {
+    const U: [(&str, u64); 4] = [
+        ("TB", 1_000_000_000_000),
+        ("GB", 1_000_000_000),
+        ("MB", 1_000_000),
+        ("KB", 1_000),
+    ];
     for (unit, scale) in U {
-        if b as f64 >= scale {
-            return format!("{:.2} {unit}", b as f64 / scale).replace('.', ",");
+        if decimals && b >= scale {
+            return format!("{:.2} {unit}", b as f64 / scale as f64).replace('.', ",");
+        }
+        if !decimals && b >= if unit == "TB" { 10 * scale } else { scale } {
+            return format!("{} {unit}", whole(b, scale));
         }
     }
     format!("{b} B")
@@ -302,26 +319,45 @@ fn size(b: u64) -> String {
 
 /// Always in MB/s (or Mb/s), so the figures of a list can be compared at a
 /// glance.
-fn speed(bytes_per_sec: u64, bits: bool) -> String {
-    let (n, unit) = if bits { (8.0, "Mb") } else { (1.0, "MB") };
-    format!("{:.2} {unit}/s", bytes_per_sec as f64 * n / 1e6).replace('.', ",")
-}
-
-/// The speed of everyone, in the unit that suits it: `1,23 GB/s`, `9,84 Gb/s`.
-fn total_speed(bytes_per_sec: u64, bits: bool) -> String {
-    if bits {
-        format!(
-            "{}/s",
-            size(bytes_per_sec.saturating_mul(8)).replace('B', "b")
-        )
+fn speed(bytes_per_sec: u64, options: &Options) -> String {
+    let (n, unit) = if options.bits { (8, "Mb") } else { (1, "MB") };
+    let per_sec = bytes_per_sec.saturating_mul(n);
+    if options.decimals {
+        format!("{:.2} {unit}/s", per_sec as f64 / 1e6).replace('.', ",")
+    } else if (1..500_000).contains(&per_sec) {
+        // «0 MB/s» would say that nothing is being uploaded
+        format!("&lt;1 {unit}/s")
     } else {
-        format!("{}/s", size(bytes_per_sec))
+        format!("{} {unit}/s", whole(per_sec, 1_000_000))
     }
 }
 
-/// Always in terabytes, since that is what the group compares.
-fn terabytes(b: u64) -> String {
-    format!("{:.2} TB", b as f64 / 1e12).replace('.', ",")
+/// The speed of everyone. With decimals, in the unit that suits it:
+/// `1,23 GB/s`, `9,84 Gb/s`.
+fn total_speed(bytes_per_sec: u64, options: &Options) -> String {
+    if !options.decimals {
+        speed(bytes_per_sec, options)
+    } else if options.bits {
+        format!(
+            "{}/s",
+            size(bytes_per_sec.saturating_mul(8), true).replace('B', "b")
+        )
+    } else {
+        format!("{}/s", size(bytes_per_sec, true))
+    }
+}
+
+/// Always in terabytes, since that is what the group compares; without
+/// decimals, whoever has not reached the first one is shown in GB.
+fn terabytes(b: u64, decimals: bool) -> String {
+    const TB: u64 = 1_000_000_000_000;
+    if decimals {
+        format!("{:.2} TB", b as f64 / TB as f64).replace('.', ",")
+    } else if b < TB {
+        size(b, false)
+    } else {
+        format!("{} TB", whole(b, TB))
+    }
 }
 
 fn escape(s: &str) -> String {
@@ -416,7 +452,7 @@ pub fn render(
     if options.uploaded {
         s.push_str(&format!(
             "💾 Subido: <b>{}</b>",
-            terabytes(snap.total_bytes_uploaded)
+            terabytes(snap.total_bytes_uploaded, options.decimals)
         ));
         if let Some(p) = gains
             && snap.total_bytes_uploaded > p.total_bytes
@@ -424,7 +460,7 @@ pub fn render(
             gained = true;
             s.push_str(&format!(
                 " (+{})",
-                size(snap.total_bytes_uploaded - p.total_bytes)
+                size(snap.total_bytes_uploaded - p.total_bytes, options.decimals)
             ));
         }
         s.push('\n');
@@ -433,7 +469,7 @@ pub fn render(
         s.push_str(&format!(
             "🚀 Ahora: <b>{}</b> subiendo a {}\n",
             thousands(snap.uploading_now() as u64),
-            total_speed(snap.upload_bytes_per_sec, options.bits)
+            total_speed(snap.upload_bytes_per_sec, options)
         ));
     }
 
@@ -454,7 +490,7 @@ pub fn render(
             "{} <b>{}</b> — {}",
             place(e.position as usize),
             name(e),
-            terabytes(e.bytes_uploaded)
+            terabytes(e.bytes_uploaded, options.decimals)
         ));
         if options.top_contents {
             s.push_str(&format!(" · {} contenidos", thousands(e.jobs_completed)));
@@ -464,7 +500,10 @@ pub fn render(
             && e.bytes_uploaded > b.bytes
         {
             gained = true;
-            s.push_str(&format!(" (+{})", size(e.bytes_uploaded - b.bytes)));
+            s.push_str(&format!(
+                " (+{})",
+                size(e.bytes_uploaded - b.bytes, options.decimals)
+            ));
         }
         // climbed since the previous summary (or entered the remembered list)
         if gains.is_some() && before.is_none_or(|b| e.position < b.position) {
@@ -488,7 +527,7 @@ pub fn render(
                 "{} <b>{}</b> — {}\n",
                 place(i + 1),
                 escape(&f.nick),
-                speed(f.bytes_per_sec, options.bits)
+                speed(f.bytes_per_sec, options)
             ));
         }
     }
@@ -617,15 +656,62 @@ mod tests {
         assert_eq!(thousands(0), "0");
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1_234_567), "1.234.567");
-        assert_eq!(size(1_500_000_000), "1,50 GB");
-        assert_eq!(size(512), "512 B");
-        assert_eq!(speed(99_070_000, false), "99,07 MB/s");
-        assert_eq!(speed(99_070_000, true), "792,56 Mb/s");
-        assert_eq!(total_speed(695_530_000, false), "695,53 MB/s");
-        assert_eq!(total_speed(695_530_000, true), "5,56 Gb/s");
-        assert_eq!(total_speed(0, true), "0 b/s");
-        assert_eq!(terabytes(123_450_000_000_000), "123,45 TB");
         assert_eq!(escape("<a&b>"), "&lt;a&amp;b&gt;");
+        assert_eq!(size(1_500_000_000, true), "1,50 GB");
+        assert_eq!(size(512, true), "512 B");
+        assert_eq!(terabytes(123_450_000_000_000, true), "123,45 TB");
+        let options = |bits, decimals| Options {
+            bits,
+            decimals,
+            ..Default::default()
+        };
+        let (bytes, bits) = (&options(false, true), &options(true, true));
+        assert_eq!(speed(99_070_000, bytes), "99,07 MB/s");
+        assert_eq!(speed(99_070_000, bits), "792,56 Mb/s");
+        assert_eq!(total_speed(695_530_000, bytes), "695,53 MB/s");
+        assert_eq!(total_speed(695_530_000, bits), "5,56 Gb/s");
+        assert_eq!(total_speed(0, bits), "0 b/s");
+    }
+
+    #[test]
+    fn figures_without_decimals() {
+        const GB: u64 = 1_000_000_000;
+        for (b, shown) in [
+            (12_400 * GB, "12 TB"),
+            (10_000 * GB, "10 TB"),
+            (2_490 * GB, "2.490 GB"),
+            (394_610_000_000, "395 GB"),
+            (999_900_000_000, "1.000 GB"),
+            (49_830_000_000, "50 GB"),
+            (GB, "1 GB"),
+            (400_000_000, "400 MB"),
+            (512, "512 B"),
+        ] {
+            assert_eq!(size(b, false), shown);
+        }
+        assert_eq!(terabytes(1_247_700 * GB, false), "1.248 TB");
+        assert_eq!(terabytes(91_900 * GB, false), "92 TB");
+        assert_eq!(terabytes(1_400 * GB, false), "1 TB");
+        assert_eq!(terabytes(620 * GB, false), "620 GB");
+        assert_eq!(terabytes(0, false), "0 B");
+        let (bytes, bits) = (
+            &Options::default(),
+            &Options {
+                bits: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(speed(99_070_000, bytes), "99 MB/s");
+        assert_eq!(speed(99_070_000, bits), "793 Mb/s");
+        assert_eq!(total_speed(695_530_000, bytes), "696 MB/s");
+        assert_eq!(total_speed(695_530_000, bits), "5.564 Mb/s");
+        assert_eq!(speed(500_000, bytes), "1 MB/s");
+        assert_eq!(speed(10_000, bytes), "&lt;1 MB/s", "it is HTML");
+        assert_eq!(total_speed(0, bytes), "0 MB/s");
+    }
+
+    #[test]
+    fn topic_ids() {
         assert!(valid_topic_id("42"));
         assert!(!valid_topic_id("0"));
         assert!(!valid_topic_id("-5"));
@@ -692,7 +778,7 @@ mod tests {
         assert_eq!((o.hours.as_slice(), o.top), (&[8, 22][..], 20));
         assert!(o.contents && o.fastest, "the rest keeps its default");
         assert_eq!(o.fastest_top, 5, "saved before the second ranking");
-        assert!(!o.bits, "saved before the choice: bytes");
+        assert!(!o.bits && !o.decimals, "saved before the choices");
         let off: Options = serde_json::from_str(r#"{"fastest":false}"#).unwrap();
         assert!(!off.checked().unwrap().fastest, "it stays off");
         let none = Options {

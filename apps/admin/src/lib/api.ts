@@ -286,6 +286,8 @@ export interface StatsOptions {
   fastest_top: number;
   /** Speeds in bits (Mb/s) instead of bytes (MB/s). */
   bits: boolean;
+  /** Two decimals in sizes and speeds. */
+  decimals: boolean;
 }
 
 export interface Settings {
