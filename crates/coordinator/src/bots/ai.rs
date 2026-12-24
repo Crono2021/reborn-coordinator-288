@@ -186,10 +186,12 @@ impl AiClient {
         })
     }
 
-    fn timeout(&self, ai: &Ai) -> Duration {
+    /// `size` is that of the request: a long one takes longer to read.
+    fn timeout(&self, ai: &Ai, size: usize) -> Duration {
         // GPT-OSS always thinks.
         if ai.reasoning == Reasoning::Off && !ai.model.contains("gpt-oss") {
-            self.endpoint.timeout.min(QUICK)
+            let reading = Duration::from_secs(size as u64 / 20_000);
+            self.endpoint.timeout.min(QUICK + reading)
         } else {
             self.endpoint.timeout
         }
@@ -278,7 +280,7 @@ impl AiClient {
             .http
             .post(self.url(ai))
             .bearer_auth(&ai.api_key)
-            .timeout(self.timeout(ai))
+            .timeout(self.timeout(ai, body.to_string().len()))
             .json(&body)
             .send()
             .await

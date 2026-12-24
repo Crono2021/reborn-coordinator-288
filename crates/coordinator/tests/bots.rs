@@ -825,3 +825,27 @@ async fn rehearsal() {
         println!("  - {} letras: {head:?}", a.to_string().chars().count());
     }
 }
+
+#[tokio::test]
+async fn keeps_long_texts_and_sends_what_it_is_told() {
+    let e = start().await;
+    let faq = format!(
+        "## Docker\nCon la guía.\n\n## Otra\n{}",
+        "relleno ".repeat(12_000)
+    );
+    let personality = "Vacilón. ".repeat(10_000);
+    let id = e
+        .save(json!({"faq": faq, "personality": personality, "memory": 200}))
+        .await;
+    e.say(1, 7, "@reborn_bot va con docker?", json!({}));
+    e.settled().await;
+    e.save(json!({"id": id, "faq": faq, "faq_send": 0})).await;
+    e.say(2, 7, "@reborn_bot va con docker?", json!({}));
+    e.settled().await;
+    let system = |i: usize| e.asked()[i].1["messages"][0]["content"].to_string();
+    let first = system(0);
+    assert!(first.len() > 90_000 && first.contains("Con la guía.") && !first.contains("relleno"));
+    assert!(system(1).matches("relleno").count() == 12_000);
+    let long = bot(json!({"id": id, "faq": "x".repeat(400_001)}));
+    assert!(e.bots.save(input(long)).await.is_err());
+}

@@ -74,6 +74,7 @@ export const NEW_BOT: BotInput = {
   hold_mins: 2,
   personality: PERSONALITY,
   faq: FAQ,
+  faq_send: 5000,
   memory: 10,
   per_person: 50,
   per_day: 0,

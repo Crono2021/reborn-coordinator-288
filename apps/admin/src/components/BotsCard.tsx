@@ -9,10 +9,10 @@ import { Button, Card, Input, Label, Notice, SectionTitle, Select, Spinner, Stat
 type Msg = { tone: "good" | "bad" | "info"; text: string };
 
 const SPONTANEOUS = [0, 2, 5, 10, 20, 35];
-const DELAYS = [0, 5, 10, 15, 25, 40, 60];
-const QUIET = [2, 5, 10, 15, 30, 60];
-const HOLD = [0, 1, 2, 3, 5, 10];
-const MEMORY = [0, 5, 10, 20, 30];
+const DELAYS = [0, 5, 10, 15, 25, 40, 60, 120, 240];
+const QUIET = [1, 2, 5, 10, 15, 30, 60, 120, 240];
+const HOLD = [0, 1, 2, 3, 5, 10, 15, 30, 60];
+const MEMORY = [0, 5, 10, 20, 30, 50, 100, 200];
 
 const message = (e: unknown) => {
   const text = e instanceof Error ? e.message : String(e);
@@ -174,7 +174,7 @@ function BotForm({ initial, saved, onSaved, onCancel }: { initial: BotInput; sav
   const [msg, setMsg] = useState<Msg | null>(null);
   const [check, setCheck] = useState<Msg[]>([]);
   const set = (change: Partial<BotInput>) => setForm((f) => ({ ...f, ...change }));
-  const number = (v: string) => Math.max(0, Math.min(100_000, Math.trunc(Number(v)) || 0));
+  const number = (v: string, most = 100_000) => Math.max(0, Math.min(most, Math.trunc(Number(v)) || 0));
   const save = async () => {
     setBusy(true);
     setMsg(null);
@@ -263,7 +263,8 @@ function BotForm({ initial, saved, onSaved, onCancel }: { initial: BotInput; sav
       <Block title={t("bots.how")}>
         <div className="sm:col-span-2">
           <Label htmlFor="bot-personality">{t("bots.personality")}</Label>
-          <Textarea id="bot-personality" className="min-h-20 font-sans" maxLength={2000} value={form.personality} onChange={(e) => set({ personality: e.target.value })} />
+          <Textarea id="bot-personality" className="min-h-20 font-sans" value={form.personality} onChange={(e) => set({ personality: e.target.value })} />
+          <Hint>{t("bots.personalityHint")} {t("bots.faqSize", { n: form.personality.length.toLocaleString() })}</Hint>
         </div>
         <div>
           <Label htmlFor="bot-reply">{t("bots.replyTo")}</Label>
@@ -329,6 +330,11 @@ function BotForm({ initial, saved, onSaved, onCancel }: { initial: BotInput; sav
           <Label htmlFor="bot-faq">{t("bots.faq")}</Label>
           <Textarea id="bot-faq" className="min-h-64" value={form.faq} onChange={(e) => set({ faq: e.target.value })} />
           <Hint>{t("bots.faqHint")} {t("bots.faqSize", { n: form.faq.length.toLocaleString() })}</Hint>
+        </div>
+        <div className="sm:col-span-2">
+          <Label htmlFor="bot-faq-send">{t("bots.faqSend")}</Label>
+          <Input id="bot-faq-send" type="number" min={0} className="sm:max-w-48" value={form.faq_send} onChange={(e) => set({ faq_send: number(e.target.value, 400_000) })} />
+          <Hint>{t("bots.faqSendHint")}</Hint>
         </div>
         <label className="flex items-start gap-2 text-sm sm:col-span-2">
           <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-[var(--accent)]" checked={form.see_stats} onChange={(e) => set({ see_stats: e.target.checked })} />

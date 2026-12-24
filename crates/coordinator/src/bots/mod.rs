@@ -47,7 +47,10 @@ const LINE_CHARS: usize = 400;
 /// Seconds waited before asking the AI again when it fails.
 const RETRY_WAITS: [u64; 3] = [1, 1, 3];
 /// Messages kept in all, whatever the number of topics.
-const MAX_LINES: usize = 600;
+const MAX_LINES: usize = 5_000;
+/// Longest personality and FAQ: both together still fit in what the models of
+/// the panel with most room read at once (256,000 tokens).
+const MAX_TEXT: usize = 400_000;
 /// `from` of an administrator who writes anonymously.
 const ANONYMOUS_ADMIN: i64 = 1_087_968_824;
 /// `from` of whoever writes as a channel.
@@ -105,6 +108,8 @@ pub struct BotOptions {
     pub hold_mins: u8,
     pub personality: String,
     pub faq: String,
+    /// Characters of the FAQ sent with each message, at most (0 = all of it).
+    pub faq_send: u32,
     /// Messages of the conversation it remembers.
     pub memory: u8,
     /// Answers a day, to one person and in all (0 = no limit).
@@ -132,6 +137,7 @@ impl Default for BotOptions {
             hold_mins: 2,
             personality: String::new(),
             faq: String::new(),
+            faq_send: 5_000,
             memory: 10,
             per_person: 50,
             per_day: 0,
@@ -233,20 +239,17 @@ impl Bot {
         if o.topic_id.is_some_and(|t| t <= 0) {
             return Err("invalid Telegram topic id");
         }
-        if o.spontaneous > 100 || o.memory > 30 {
-            return Err("the bot remembers at most 30 messages and joins in at most 100 %");
+        if o.spontaneous > 100 || o.memory > 200 {
+            return Err("the bot remembers at most 200 messages and joins in at most 100 %");
         }
-        if !(1..=240).contains(&o.quiet_mins) || o.hold_mins > 30 {
-            return Err("the silence goes from 1 to 240 minutes, and the wait up to 30");
+        if o.quiet_mins == 0 {
+            return Err("the silence is of 1 minute at least");
         }
-        if o.delay_secs > 60 {
-            return Err("the bot takes at most 60 seconds to answer");
+        if o.personality.chars().count() > MAX_TEXT {
+            return Err("the personality is too long (400000 characters)");
         }
-        if o.personality.chars().count() > 2_000 {
-            return Err("the personality is too long (2000 characters)");
-        }
-        if o.faq.chars().count() > 60_000 {
-            return Err("the FAQ is too long (60000 characters)");
+        if o.faq.chars().count() > MAX_TEXT {
+            return Err("the FAQ is too long (400000 characters)");
         }
         self.primary.check()?;
         if let Some(b) = &self.backup {
@@ -1280,7 +1283,7 @@ impl Bots {
                 o.personality.trim()
             },
         );
-        let known = faq::relevant(&o.faq, message);
+        let known = faq::relevant(&o.faq, message, o.faq_send as usize);
         s.push_str("\nINFORMACIÓN:\n");
         s.push_str(if known.is_empty() {
             "(nada sobre este mensaje)"

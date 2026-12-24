@@ -29,6 +29,8 @@ export interface BotOptions {
   hold_mins: number;
   personality: string;
   faq: string;
+  /** Characters of the FAQ sent with each message, at most (0 = all of it). */
+  faq_send: number;
   memory: number;
   /** Answers a day (0 = no limit). */
   per_person: number;
