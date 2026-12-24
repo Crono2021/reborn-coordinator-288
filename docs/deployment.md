@@ -58,6 +58,13 @@ finalización del trabajo; los fallos quedan como eventos `telegram_failed`.
 NZB de más de 50 MB (límite de Telegram) se anuncian con un mensaje de texto.
 Requiere salida HTTPS hacia `api.telegram.org`.
 
+## Panel en una carpeta (opcional)
+
+El panel va dentro del programa. Con `REBORN_ADMIN_DIR=/ruta` se sirve el de esa
+carpeta (el contenido de `apps/admin/dist`), que se puede cambiar sin compilar ni
+reiniciar. Necesita un fichero `version` con la versión del programa: si no
+coincide, por ejemplo tras una actualización, se usa el que va dentro.
+
 ## Bots que hablan en Telegram (opcional)
 
 En el panel → *Ajustes* → *Bots*: cada bot tiene su token de Telegram, su clave
