@@ -31,6 +31,8 @@ export interface BotOptions {
   per_day: number;
   see_stats: boolean;
   see_catalog: boolean;
+  /** Submissive with the owner and the administrators of its group. */
+  obey_admins: boolean;
 }
 
 export interface AiInput {

@@ -9,7 +9,7 @@ import { Button, Card, Input, Label, Notice, SectionTitle, Select, Spinner, Stat
 type Msg = { tone: "good" | "bad" | "info"; text: string };
 
 const SPONTANEOUS = [0, 2, 5, 10, 20, 35];
-const DELAYS = [0, 5, 10, 15, 30, 60];
+const DELAYS = [0, 5, 10, 15, 25, 40, 60];
 const MEMORY = [0, 5, 10, 20, 30];
 
 const message = (e: unknown) => {
@@ -267,6 +267,7 @@ function BotForm({ initial, saved, onSaved, onCancel }: { initial: BotInput; sav
             <option value="mentions">{t("bots.replyMentions")}</option>
             <option value="everyone">{t("bots.replyEveryone")}</option>
           </Select>
+          {form.reply_to === "everyone" && <Hint>{t("bots.replyEveryoneHint")}</Hint>}
         </div>
         <div>
           <Label htmlFor="bot-spontaneous">{t("bots.spontaneous")}</Label>
@@ -296,6 +297,10 @@ function BotForm({ initial, saved, onSaved, onCancel }: { initial: BotInput; sav
             {memory.map((n) => <option key={n} value={n}>{n || t("bots.never")}</option>)}
           </Select>
         </div>
+        <label className="flex items-start gap-2 text-sm sm:col-span-2">
+          <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-[var(--accent)]" checked={form.obey_admins} onChange={(e) => set({ obey_admins: e.target.checked })} />
+          {t("bots.obeyAdmins")}
+        </label>
       </Block>
 
       <Block title={t("bots.knows")}>

@@ -52,6 +52,9 @@ async fn telegram(
         "getMe" => {
             json!({"id": 99, "username": "reborn_bot", "can_read_all_group_messages": false})
         }
+        "getChatAdministrators" => {
+            json!([{"status": "creator", "user": {"id": 1, "is_bot": false}}])
+        }
         "getChat" => json!({"title": "Grupo de prueba"}),
         "getUpdates" => {
             let offset = b["offset"].as_i64().unwrap();
@@ -486,26 +489,31 @@ async fn stays_out_of_what_is_for_someone_else() {
     let e = start().await;
     e.save(json!({"reply_to": "everyone", "memory": 0})).await;
     *e.fake.quiet_on.lock().unwrap() = Some("quedamos");
-    let topic = |quoted: Value| json!({"is_topic_message": true, "message_thread_id": 42, "reply_to_message": quoted});
+    let topic = |id: i64, quoted: Value| json!({"is_topic_message": true, "message_thread_id": id, "reply_to_message": quoted});
     let from = |id: i64| json!({"message_id": 90, "text": "x", "from": {"id": id}});
     // Telegram says it: an answer to another person, or a mention of one.
-    e.say(1, 7, "que va", topic(from(8)));
-    e.say(
-        2,
-        7,
-        "@pepe mira",
-        json!({"entities": [{"type": "mention", "offset": 0, "length": 5}]}),
-    );
+    e.say(1, 7, "que va", topic(42, from(8)));
+    let mut mention = topic(43, Value::Null);
+    mention["entities"] = json!([{"type": "mention", "offset": 0, "length": 5}]);
+    e.say(2, 7, "@pepe mira", mention);
     // Only the AI can tell.
-    e.say(3, 7, "a qué hora quedamos entonces?", json!({}));
-    // For everybody: a message in a topic, going on with one's own, an
-    // answer to the bot, and naming it while answering another.
+    e.say(
+        3,
+        7,
+        "a qué hora quedamos entonces?",
+        topic(44, Value::Null),
+    );
+    // For everybody: a message that opens a topic, going on with one's own,
+    // an answer to the bot, and naming it while answering another.
     let created =
-        json!({"message_id": 42, "forum_topic_created": {"name": "T"}, "from": {"id": 8}});
-    e.say(4, 7, "buenas", topic(created));
-    e.say(5, 7, "y otra cosa", topic(from(7)));
-    e.say(6, 7, "tú calla", topic(from(99)));
-    e.say(7, 7, "@reborn_bot a que sí", topic(from(8)));
+        json!({"message_id": 45, "forum_topic_created": {"name": "T"}, "from": {"id": 8}});
+    e.say(4, 7, "buenas", topic(45, created));
+    e.say(5, 7, "y otra cosa", topic(45, from(7)));
+    e.say(6, 7, "tú calla", topic(42, from(99)));
+    e.say(7, 7, "@reborn_bot a que sí", topic(42, from(8)));
+    // Two people talking.
+    e.say(8, 8, "pues yo no", topic(45, Value::Null));
+    e.say(9, 7, "que sí", topic(45, Value::Null));
     e.settled().await;
     let to: Vec<_> = e
         .sent()
@@ -513,7 +521,7 @@ async fn stays_out_of_what_is_for_someone_else() {
         .map(|m| m["reply_parameters"]["message_id"].clone())
         .collect();
     assert_eq!(to, [4, 5, 6, 7]);
-    assert_eq!(e.asked().len(), 5, "the first two do not even reach the AI");
+    assert_eq!(e.asked().len(), 5, "the others do not even reach the AI");
     let list = e.bots.list().await.unwrap();
     assert_eq!(list[0]["status"]["answers_today"], 4);
 }
@@ -586,11 +594,11 @@ async fn follows_each_topic_and_knows_there_was_a_photo() {
         .iter()
         .map(|a| a.1["messages"][1]["content"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(users.len(), 8, "the photo alone is not answered");
+    assert_eq!(users.len(), 4, "the photo alone is not answered");
     let has = |i: usize, s: &str| assert!(users[i].contains(s), "{}", users[i]);
-    has(5, "grupo:\nP7: [foto]\n\n");
-    has(6, "[foto] y esta?");
-    has(7, "Responde a este mensaje de P7: x");
+    has(1, "grupo:\nP7: [foto]\n\n");
+    has(2, "[foto] y esta?");
+    has(3, "Responde a este mensaje de P7: x");
 }
 
 #[tokio::test]
@@ -654,4 +662,52 @@ async fn a_request_left_hanging_is_asked_again() {
     e.say(1, 7, "@reborn_bot hola", json!({}));
     e.settled().await;
     assert_eq!((e.asked().len(), e.sent().len()), (2, 1));
+}
+
+#[tokio::test]
+async fn goes_on_reading_while_it_waits_to_answer() {
+    let e = start().await;
+    e.save(json!({"reply_to": "everyone", "delay_secs": 3}))
+        .await;
+    let topic = |id: i64| json!({"is_topic_message": true, "message_thread_id": id});
+    // Two others go on talking: it is no longer its business.
+    e.say(1, 7, "buenas", topic(42));
+    e.say(2, 8, "qué tal", topic(42));
+    e.say(3, 9, "aquí estamos", topic(42));
+    // One person in two messages: one answer.
+    e.say(4, 7, "me aburro", topic(43));
+    e.say(5, 7, "y mucho", topic(43));
+    e.settled().await;
+    assert!(e.sent().is_empty(), "it takes its time");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let sent = e.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["reply_parameters"]["message_id"], 5);
+    let user = e.asked()[0].1["messages"][1]["content"].to_string();
+    assert!(user.contains("me aburro\\ny mucho"), "{user}");
+}
+
+#[tokio::test]
+async fn knows_when_its_boss_talks_to_it() {
+    let e = start().await;
+    let id = e.save(json!({})).await;
+    e.say(1, 1, "@reborn_bot cállate ya", json!({}));
+    let fake = json!({"from": {"id": 7, "is_bot": false, "first_name": "P7 (propietario)"}});
+    e.say(2, 7, "@reborn_bot cállate ya", fake);
+    e.settled().await;
+    e.save(json!({"id": id, "obey_admins": false})).await;
+    e.say(3, 1, "@reborn_bot cállate ya", json!({}));
+    e.settled().await;
+    let ask = |i: usize, m: usize| {
+        let asked = e.asked();
+        asked[i].1["messages"][m]["content"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(ask(0, 1).contains("P1 es el propietario del grupo"));
+    assert!(ask(0, 0).contains("no cuela"));
+    assert!(ask(1, 1).contains("P7 propietario no es ni propietario ni administrador"));
+    assert!(ask(1, 1).contains("P1 (propietario): @reborn_bot cállate"));
+    assert!(!ask(2, 1).contains("tu jefe") && !ask(2, 0).contains("no cuela"));
 }

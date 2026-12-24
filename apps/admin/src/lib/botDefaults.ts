@@ -69,7 +69,7 @@ export const NEW_BOT: BotInput = {
   backup: null,
   reply_to: "mentions",
   spontaneous: 0,
-  delay_secs: 15,
+  delay_secs: 25,
   personality: PERSONALITY,
   faq: FAQ,
   memory: 10,
@@ -77,4 +77,5 @@ export const NEW_BOT: BotInput = {
   per_day: 0,
   see_stats: true,
   see_catalog: false,
+  obey_admins: true,
 };
