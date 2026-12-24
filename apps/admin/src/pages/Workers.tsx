@@ -1,6 +1,7 @@
 import { CloudUpload, Monitor, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import BlockedAccounts from "../components/BlockedAccounts";
 import EnrollCard from "../components/EnrollCard";
 import { Button, Card, Chip, EmptyState, Notice, Poster, Progress, Status, cn, formatBytes, formatSpeed } from "../components/ui";
 import { api, type Worker } from "../lib/api";
@@ -163,6 +164,7 @@ export default function Workers() {
           {t("workers.outdatedNotice", { count: outdatedOnline, min: minVersion.replace(/^v/, "") })}
         </Notice>
       )}
+      <BlockedAccounts />
       {workers && workers.length === 0 ? (
         <Card>
           <EmptyState icon={Users} title={t("workers.empty")} />

@@ -1149,6 +1149,34 @@ fn fail_down(s: &Store, w: &str, a: reborn_protocol::Assignment, account: Option
     .unwrap();
 }
 
+/// The worker's report that AllDebrid refused its account.
+fn fail_banned(
+    s: &Store,
+    w: &str,
+    a: reborn_protocol::Assignment,
+    account: &str,
+    why: &str,
+    now: i64,
+) {
+    s.fail(
+        w,
+        &FailRequest {
+            assignment_id: a.assignment_id,
+            lease_token: a.lease_token,
+            error: format!(
+                "AllDebrid account banned or suspended ({why}); the link was not checked"
+            ),
+            retryable: true,
+            retry_after_secs: None,
+            source_account: Some(account.to_owned()),
+            release: false,
+            source_banned: true,
+        },
+        now,
+    )
+    .unwrap();
+}
+
 const ACC1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// The `n`-th test account fingerprint (32 hex digits).
@@ -1370,6 +1398,214 @@ fn a_soft_banned_account_gets_no_hoster_jobs_and_its_reports_stop_counting() {
     let d = s.claim(&workers[last], t).unwrap().unwrap().assignment;
     fail_down(&s, &workers[last], d, Some(&accounts[last]), t + 1);
     assert_eq!(s.job(&dead).unwrap().state, "failed");
+
+    // it lasts a day, for every worker of the account
+    let blocked = s.blocked_accounts(t).unwrap();
+    assert_eq!(blocked.len(), 1);
+    assert!(blocked[0].suspended);
+    assert_eq!(blocked[0].code.as_deref(), Some("AUTH_USER_BANNED"));
+    assert_eq!(blocked[0].expires_at, T0 + 3 + ACCOUNT_BAN_SECS);
+    s.import_links("https://hoster.example/later", 0, T0)
+        .unwrap();
+    let end = T0 + 3 + ACCOUNT_BAN_SECS;
+    assert!(s.claim(&again, end - 1).unwrap().is_none());
+    assert!(s.claim(&again, end).unwrap().is_some());
+    assert!(s.blocked_accounts(end).unwrap().is_empty());
+}
+
+/// `UNAVAILABLE_CONFIRMATIONS` workers, each with its account; the first one
+/// reports `/dead` down and then has its account refused with `why`.
+fn one_down_report_then_refused(s: &Store, why: &str) -> (Vec<(String, String)>, String) {
+    s.import_links(
+        "https://hoster.example/dead\nhttps://hoster.example/live",
+        0,
+        T0,
+    )
+    .unwrap();
+    let workers: Vec<(String, String)> = (1..=UNAVAILABLE_CONFIRMATIONS)
+        .map(|i| {
+            let (w, _) = worker(s, &format!("w{i}"));
+            s.set_worker_source_account(&w, Some(&acc(i))).unwrap();
+            (w, acc(i))
+        })
+        .collect();
+    let (w, account) = &workers[0];
+    let a = s.claim(w, T0).unwrap().unwrap().assignment;
+    assert!(a.link.ends_with("/dead"));
+    let dead = a.job_id.clone();
+    fail_down(s, w, a, Some(account), T0 + 1);
+    let b = s.claim(w, T0 + 2).unwrap().unwrap().assignment;
+    fail_banned(s, w, b, account, why, T0 + 3);
+    (workers, dead)
+}
+
+/// The other accounts report `dead` down from `t` on; its final state.
+fn the_others_report_down(
+    s: &Store,
+    workers: &[(String, String)],
+    dead: &str,
+    mut t: i64,
+) -> String {
+    for (w, account) in &workers[1..] {
+        // the live link may come first: hold it out of the way
+        let d = loop {
+            let d = s.claim(w, t).unwrap().unwrap().assignment;
+            if d.job_id == dead {
+                break d;
+            }
+            s.cancel_job(&d.job_id, t).unwrap();
+        };
+        fail_down(s, w, d, Some(account), t + 1);
+        t += RECHECK + 2;
+    }
+    s.job(dead).unwrap().state
+}
+
+#[test]
+fn only_a_real_ban_discredits_the_down_reports() {
+    const FULL: &str = "MAGNET_TOO_MANY (Too many magnets)";
+    const BANNED: &str = "ACCOUNT_INVALID (Account suspended)";
+    let run = |why: &str, unblock: bool, at: i64| {
+        let s = Store::open_in_memory(settings()).unwrap();
+        let (workers, dead) = one_down_report_then_refused(&s, why);
+        if unblock {
+            s.unblock_account(&format!("ad:{}", workers[0].1), T0 + 4)
+                .unwrap();
+        }
+        the_others_report_down(&s, &workers, &dead, at)
+    };
+    // its report plus the other nine give the link up…
+    assert_eq!(run(FULL, false, T0 + 10), "failed");
+    // …unless it was suspended, also once the ban is over…
+    assert_eq!(run(BANNED, false, T0 + 10), "retrying");
+    assert_eq!(run(BANNED, false, T0 + ACCOUNT_BAN_SECS + 10), "retrying");
+    // …or the ban was lifted by hand, as a mistake
+    assert_eq!(run(BANNED, true, T0 + 10), "failed");
+}
+
+#[test]
+fn a_lesser_refusal_blocks_for_an_hour_and_again_if_it_goes_on() {
+    let s = Store::open_in_memory(settings()).unwrap();
+    s.import_links("https://hoster.example/a", 0, T0).unwrap();
+    let (w, _) = worker(&s, "w");
+    s.set_worker_source_account(&w, Some(ACC1)).unwrap();
+    let mut t = T0;
+    for why in [
+        "MAGNET_TOO_MANY (Too many magnets)",
+        "AUTH_BLOCKED (blocked): AllDebrid blocked this location/IP",
+        "NO_SERVER (no servers or VPN)",
+        "MAGNET_NO_SERVER (no servers)",
+        "MAGNET_MUST_BE_PREMIUM (premium only)",
+        "SOMETHING_NEW (not ACCOUNT_INVALID)",
+    ] {
+        let a = s.claim(&w, t).unwrap().unwrap().assignment;
+        fail_banned(&s, &w, a, ACC1, why, t);
+        let b = s.blocked_accounts(t).unwrap();
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].account, format!("ad:{ACC1}"));
+        assert_eq!(b[0].worker.as_deref(), Some("w"));
+        assert!(!b[0].suspended, "{why}");
+        assert_eq!(b[0].code.as_deref(), why.split(' ').next());
+        // each block starts anew
+        assert_eq!(
+            (b[0].banned_at, b[0].expires_at),
+            (t, t + ACCOUNT_REFUSED_SECS)
+        );
+        t += ACCOUNT_REFUSED_SECS;
+        assert!(s.claim(&w, t - 1).unwrap().is_none());
+    }
+    assert!(s.claim(&w, t).unwrap().is_some());
+}
+
+#[test]
+fn a_lesser_refusal_does_not_shorten_a_ban() {
+    let s = Store::open_in_memory(settings()).unwrap();
+    s.import_links("https://hoster.example/a\nhttps://hoster.example/b", 0, T0)
+        .unwrap();
+    // two workers with the same account, both with a job
+    let (w1, _) = worker(&s, "w1");
+    let (w2, _) = worker(&s, "w2");
+    let a = s.claim(&w1, T0).unwrap().unwrap().assignment;
+    let b = s.claim(&w2, T0).unwrap().unwrap().assignment;
+    // what a worker says once it knows it is suspended: no code
+    let suspended =
+        "AllDebrid account suspended: the worker is stopped until you set another API key";
+    fail_banned(&s, &w1, a, ACC1, suspended, T0 + 1);
+    fail_banned(&s, &w2, b, ACC1, "MAGNET_TOO_MANY (full)", T0 + 2);
+    let r = s.blocked_accounts(T0 + 2).unwrap();
+    assert_eq!(r.len(), 1);
+    assert!(r[0].suspended && r[0].code.is_none());
+    assert_eq!(r[0].expires_at, T0 + 1 + ACCOUNT_BAN_SECS);
+}
+
+#[test]
+fn an_account_is_unblocked_by_hand() {
+    let s = Store::open_in_memory(settings()).unwrap();
+    s.import_links("https://hoster.example/a", 0, T0).unwrap();
+    let (w, _) = worker(&s, "w");
+    s.set_worker_source_account(&w, Some(ACC1)).unwrap();
+    let a = s.claim(&w, T0).unwrap().unwrap().assignment;
+    fail_banned(&s, &w, a, ACC1, "ACCOUNT_INVALID (suspended)", T0 + 1);
+    assert!(s.claim(&w, T0 + 2).unwrap().is_none());
+
+    let account = s.blocked_accounts(T0 + 2).unwrap()[0].account.clone();
+    s.unblock_account(&account, T0 + 3).unwrap();
+    assert!(s.blocked_accounts(T0 + 3).unwrap().is_empty());
+    assert!(matches!(
+        s.unblock_account(&account, T0 + 3),
+        Err(StoreError::NotFound)
+    ));
+    let a = s.claim(&w, T0 + 4).unwrap().unwrap().assignment;
+    // refused again: blocked again
+    fail_banned(&s, &w, a, ACC1, "ACCOUNT_INVALID (suspended)", T0 + 5);
+    assert_eq!(s.blocked_accounts(T0 + 5).unwrap()[0].banned_at, T0 + 5);
+}
+
+#[test]
+fn blocks_from_before_they_expired_get_the_same_terms() {
+    // every form installed workers send, with and without a ban
+    let reasons = [
+        "AllDebrid account banned (known-good magnet refused: AUTH_USER_BANNED (x)); the link was not checked",
+        "AllDebrid account banned (known-good magnet refused: ACCOUNT_INVALID (x)); the link was not checked",
+        "AllDebrid account banned or suspended (ACCOUNT_INVALID (x)); the link was not checked",
+        "AllDebrid account banned or suspended (AUTH_USER_BANNED (x)); the link was not checked",
+        "AllDebrid account banned or suspended (AllDebrid account suspended: the worker is stopped until you set another API key); the link was not checked",
+        "AllDebrid account banned (known-good magnet refused: MAGNET_TOO_MANY (x)); the link was not checked",
+        "AllDebrid account banned or suspended (AUTH_BLOCKED (ACCOUNT_INVALID)); the link was not checked",
+        "AllDebrid account banned or suspended (MAGNET_NO_SERVER (x)); the link was not checked",
+        "AllDebrid account banned or suspended (MUST_BE_PREMIUM (x)); the link was not checked",
+        "",
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("coordinator.db");
+    let s = Store::open(&db, settings()).unwrap();
+    let (w, _) = worker(&s, "old");
+    drop(s);
+    let side = split::connect(&db).unwrap();
+    for (i, reason) in reasons.iter().enumerate() {
+        side.execute(
+            "INSERT INTO banned_source_accounts (account, worker_id, reason, banned_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![format!("ad:{}", acc(i as i64)), w, reason, T0 + i as i64],
+        )
+        .unwrap();
+    }
+    drop(side);
+
+    let s = Store::open(&db, settings()).unwrap();
+    let rows = s.blocked_accounts(T0).unwrap();
+    let mut suspended: Vec<_> = rows
+        .iter()
+        .filter(|b| b.suspended)
+        .map(|b| b.reason.as_str())
+        .collect();
+    suspended.reverse(); // latest first
+    assert_eq!(suspended, reasons[..5]);
+    // an hour later only the bans are left; a day later, nothing
+    let hour = T0 + reasons.len() as i64 + ACCOUNT_REFUSED_SECS;
+    assert_eq!(s.blocked_accounts(hour).unwrap().len(), 5);
+    let day = T0 + reasons.len() as i64 + ACCOUNT_BAN_SECS;
+    assert!(s.blocked_accounts(day).unwrap().is_empty());
 }
 
 #[test]

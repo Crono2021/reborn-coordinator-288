@@ -1122,6 +1122,24 @@ async fn revoke_worker(State(st): State<Shared>, Path(id): Path<String>) -> ApiR
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn list_blocked_accounts(
+    State(st): State<Shared>,
+) -> ApiResult<Json<Vec<crate::store::BlockedAccount>>> {
+    let n = now();
+    Ok(Json(st.store.run(move |s| s.blocked_accounts(n)).await?))
+}
+
+async fn unblock_account(
+    State(st): State<Shared>,
+    Path(account): Path<String>,
+) -> ApiResult<StatusCode> {
+    let n = now();
+    st.store
+        .run(move |s| s.unblock_account(&account, n))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize)]
 struct EnrollBody {
     label: String,
@@ -2561,6 +2579,8 @@ pub fn router(state: Shared) -> Router {
         .route("/queue/resume", post(resume_queue))
         .route("/workers", get(list_workers))
         .route("/workers/{id}/revoke", post(revoke_worker))
+        .route("/blocked-accounts", get(list_blocked_accounts))
+        .route("/blocked-accounts/{account}", delete(unblock_account))
         .route("/enrollment-tokens", post(create_enrollment))
         .route("/api-keys", get(list_api_keys).post(create_api_key))
         .route("/api-keys/{id}", put(update_api_key).delete(delete_api_key))

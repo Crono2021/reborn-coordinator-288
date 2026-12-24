@@ -152,6 +152,8 @@ export const api = {
   resumeQueue: () => req("POST", "/queue/resume"),
   workers: () => req<{ workers: Worker[]; min_worker_version?: string | null }>("GET", "/workers"),
   revoke: (id: string) => req("POST", `/workers/${encodeURIComponent(id)}/revoke`),
+  blockedAccounts: () => req<BlockedAccount[]>("GET", "/blocked-accounts"),
+  unblockAccount: (account: string) => req("DELETE", `/blocked-accounts/${encodeURIComponent(account)}`),
   enroll: (label: string, ttl_hours: number) =>
     req<{ enrollment_token: string; expires_in_secs: number }>("POST", "/enrollment-tokens", { label, ttl_hours }),
   apiKeys: () => req<ApiKey[]>("GET", "/api-keys"),
@@ -504,6 +506,21 @@ export interface Worker {
   /** Highest upload speed measured (over one heartbeat) and when. */
   peak_upload_bps?: number;
   peak_upload_bps_at?: number | null;
+}
+/** An AllDebrid account that gets no hoster jobs for a while. */
+export interface BlockedAccount {
+  /** `ad:<anonymous fingerprint>`, or `worker:<id>` when it sent none. */
+  account: string;
+  worker_id: string;
+  /** Nick or name of the worker that reported it. */
+  worker: string | null;
+  reason: string;
+  /** AllDebrid's code, when the reason has one. */
+  code: string | null;
+  /** Suspended by AllDebrid (else: refused for something that passes). */
+  suspended: boolean;
+  banned_at: number;
+  expires_at: number;
 }
 export interface CatalogMediaInfo {
   width?: number;

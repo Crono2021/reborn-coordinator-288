@@ -857,6 +857,7 @@ mod replica_tasks;
 mod retention;
 mod rounds;
 mod slim;
+mod source_blocks;
 pub mod split;
 mod spools;
 mod tmdb;
@@ -890,6 +891,7 @@ pub use replica_tasks::{
 };
 pub use retention::{EVENTS_RETENTION_SECS, PruneStep, Pruned, RETENTION_SECS};
 pub use rounds::MAX_ROUNDS;
+pub use source_blocks::{ACCOUNT_BAN_SECS, ACCOUNT_REFUSED_SECS, BlockedAccount, is_account_ban};
 pub(crate) use spools::FALLBACK;
 pub use tmdb::{MediaKey, WorkerActivity};
 pub use upload_speed::{AverageSpeed, SAMPLE_RETENTION_SECS, SPEED_WINDOW_SECS};
@@ -2824,15 +2826,9 @@ impl Store {
             .optional()?
             .flatten();
         let account = account_key(source_account.as_deref(), worker_id);
-        // A soft-banned hoster account gets NZB jobs only.
-        let supports_hoster_source = supports_hoster_source && {
-            let banned: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM banned_source_accounts WHERE account = ?1)",
-                [&account],
-                |r| r.get(0),
-            )?;
-            !banned
-        };
+        // A blocked hoster account gets NZB jobs only.
+        let supports_hoster_source =
+            supports_hoster_source && !source_blocks::is_blocked(tx, &account, now)?;
         let compatible_source = match (supports_nzb_source, supports_hoster_source) {
             (true, true) => "",
             (false, true) => "AND normalized_link NOT LIKE 'https://nzbindex.com/download/%'",
@@ -4097,12 +4093,12 @@ impl Store {
             params![req.assignment_id, now],
         )?;
         if req.source_banned {
-            // The worker's hoster account is soft-banned (AllDebrid refused a
-            // known-good magnet): the link was never really checked. The
-            // account gets no more hoster jobs, its "link down" reports stop
+            // AllDebrid refused the worker's hoster account: the link was
+            // never really checked. The account gets no hoster jobs for a
+            // while (see `source_blocks`) and the job goes back with its
+            // attempt. If it is suspended, its "link down" reports stop
             // counting towards giving a link up (they stay until retention
-            // removes them: deleting them here would scan the whole table),
-            // and the job goes back with its attempt.
+            // removes them: deleting them here would scan the whole table).
             let stored: Option<String> = tx
                 .query_row(
                     "SELECT source_account FROM workers WHERE id = ?1",
@@ -4115,13 +4111,7 @@ impl Store {
                 req.source_account.as_deref().or(stored.as_deref()),
                 worker_id,
             );
-            tx.execute(
-                "INSERT INTO banned_source_accounts (account, worker_id, reason, banned_at)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (account) DO UPDATE
-                 SET worker_id = excluded.worker_id, reason = excluded.reason",
-                params![account, worker_id, err, now],
-            )?;
+            source_blocks::block(&tx, &account, worker_id, &err, now)?;
             tx.execute(
                 "UPDATE jobs SET attempts = MAX(attempts - 1, 0),
                     state = CASE WHEN attempts - 1 <= 0 THEN 'pending' ELSE 'retrying' END,
@@ -4138,7 +4128,7 @@ impl Store {
                 Some(&format!("{account}: {err}")),
             );
             tx.commit()?;
-            tracing::warn!(worker = %worker_id, %account, "hoster account soft-banned: no more hoster jobs for it");
+            tracing::warn!(worker = %worker_id, %account, reason = %err, "hoster account refused: no hoster jobs for it for a while");
             return Ok(());
         }
         // A worker-reported delay marks a hoster link reported down. Each
@@ -4181,16 +4171,10 @@ impl Store {
                  SET reported_at = excluded.reported_at",
                 params![job, account, worker_id, now],
             )?;
-            let (accounts, workers): (i64, i64) = tx.query_row(
-                "SELECT COUNT(DISTINCT account), COUNT(DISTINCT worker_id)
-                 FROM job_unavailable_reports WHERE job_id = ?1
-                   AND account NOT IN (SELECT account FROM banned_source_accounts)",
-                [&job],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
+            let (accounts, workers) = source_blocks::down_reports(&tx, &job)?;
             // The fingerprint is the worker's word: a single enrolled worker
             // (e.g. after rotating its key) never gives a link up alone.
-            confirmed_down = accounts >= UNAVAILABLE_CONFIRMATIONS && workers >= 2;
+            confirmed_down = accounts as i64 >= UNAVAILABLE_CONFIRMATIONS && workers >= 2;
             delay = Some(UNAVAILABLE_RECHECK_SECS);
         }
         let err = if confirmed_down {

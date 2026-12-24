@@ -843,6 +843,49 @@ async fn live_manual_uploads_over_http() {
 }
 
 #[tokio::test]
+async fn blocked_accounts_are_listed_and_lifted_by_the_admin_only() {
+    let s = start().await;
+    let c = client();
+    let account = "ad:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let side =
+        reborn_coordinator::store::split::connect(&s._dir.path().join("coordinator.db")).unwrap();
+    side.execute(
+        "INSERT INTO banned_source_accounts (account, worker_id, reason, banned_at)
+         VALUES (?1, 'gone', 'banned (MAGNET_TOO_MANY (full))', ?2)",
+        rusqlite::params![account, api::now()],
+    )
+    .unwrap();
+    let list = format!("{}/api/v1/admin/blocked-accounts", s.base);
+    let one = format!("{list}/{}", account.replace(':', "%3A"));
+    assert_eq!(c.get(&list).send().await.unwrap().status(), 401);
+    assert_eq!(c.delete(&one).send().await.unwrap().status(), 401);
+
+    let (session, csrf) = login(&c, &s.base).await;
+    let rows = || async {
+        let r = c.get(&list).header("cookie", &session).send().await;
+        r.unwrap().json::<Value>().await.unwrap()
+    };
+    let v = rows().await;
+    assert_eq!(v[0]["account"], account);
+    assert_eq!(v[0]["code"], "MAGNET_TOO_MANY");
+    assert_eq!(v[0]["suspended"], false);
+    assert_eq!(v[0]["worker"], Value::Null, "the worker is gone");
+
+    let del = |csrf: Option<&str>| {
+        let r = c.delete(&one).header("cookie", &session);
+        match csrf {
+            Some(t) => r.header("x-csrf-token", t),
+            None => r,
+        }
+        .send()
+    };
+    assert_eq!(del(None).await.unwrap().status(), 403);
+    assert_eq!(del(Some(&csrf)).await.unwrap().status(), 204);
+    assert_eq!(rows().await, json!([]));
+    assert_eq!(del(Some(&csrf)).await.unwrap().status(), 404);
+}
+
+#[tokio::test]
 async fn min_worker_version_blocks_outdated_workers() {
     let s = start().await;
     let c = client();

@@ -305,6 +305,19 @@ binario, copia la base de datos con `VACUUM INTO` (segundos y coherente; no uses
 sqlite3 /ruta/datos/coordinator.db "VACUUM INTO '/ruta/copias/coordinator.db'"
 ```
 
+### Bloqueo de cuentas de AllDebrid
+
+Cuando un worker avisa de que AllDebrid ha rechazado su cuenta, el coordinador
+deja de darle trabajos de hoster durante un tiempo: 24 horas si está suspendida
+(`ACCOUNT_INVALID`, `AUTH_USER_BANNED`) y 1 hora por cualquier otro motivo (lista
+de magnets llena, IP o VPN no aceptada, sin premium…). Después vuelve a recibir
+trabajo solo, y si AllDebrid la rechaza otra vez, el bloqueo empieza de nuevo.
+Las cuentas bloqueadas se ven y se desbloquean en el panel, en «Colaboradores».
+Los avisos de enlace caído solo dejan de contar si la cuenta estaba suspendida.
+
+Los plazos se calculan con la fecha y el motivo guardados, sin cambiar la base:
+valen también para los bloqueos anteriores y se puede volver al programa de antes.
+
 ## Actualizaciones
 
 El coordinador comprueba cada 30 minutos el manifiesto firmado

@@ -124,6 +124,14 @@ const es = {
     invite: "Invitar colaborador", uploadingNow: "Subiendo", idle: "Sin trabajo ahora", speed: "Velocidad", speedAvg: "media 5 min · ahora {{now}}", speedPeak: "máx. {{speed}} · {{when}}", totals: "{{done}} publicados · {{failed}} fallidos · {{up}} subidos", device: "Equipo", anonymous: "Sin apodo", seen: "visto {{when}}",
     name: "Nombre", status: "Estado", lastSeen: "Última conexión", done: "Completados", revoke: "Revocar", revoked: "Revocado", outdated: "Obsoleto (< v{{min}})", outdatedNotice_one: "{{count}} colaborador conectado usa una versión anterior a v{{min}} y no recibirá trabajos hasta actualizar.", outdatedNotice_other: "{{count}} colaboradores conectados usan una versión anterior a v{{min}} y no recibirán trabajos hasta actualizar.", empty: "Aún no hay workers.", nick: "Apodo: {{nick}}",
     confirmRevoke: "¿Revocar este worker? Perderá el acceso y su trabajo activo volverá a la cola.",
+    blocked: {
+      title: "APIs de AllDebrid bloqueadas", hint: "No reciben trabajos de AllDebrid hasta que acabe el bloqueo; los de NZB siguen. Después se vuelve a probar solo.",
+      from: "Desde {{when}}", until: "Hasta {{when}}", fingerprint: "huella {{id}}", noFingerprint: "sin huella", unknownWorker: "Worker borrado",
+      unblock: "Desbloquear", confirm: "¿Desbloquear la API de AllDebrid de {{who}}? Volverá a recibir trabajos; si AllDebrid la rechaza otra vez, se bloqueará de nuevo.",
+      failed: "No se ha podido desbloquear: {{error}}",
+      suspended: "Suspendida por AllDebrid", ip: "AllDebrid ha bloqueado su conexión (IP)", server: "AllDebrid no acepta su conexión (VPN o servidor)",
+      magnets: "Lista de magnets llena", premium: "Sin premium", other: "Rechazada por AllDebrid",
+    },
   },
   media: { movies: "Películas", series: "Series", all: "Todos", kind: "Tipo", movie: "Película", serie: "Serie", tmdb_id: "Id TMDB", season: "Temporada", episode: "Episodio", quality: "Calidad", audio: "Audio", missing: "Sin datos", edit: "Editar", save: "Guardar", cancel: "Cancelar" },
   catalog: {
@@ -290,6 +298,14 @@ const en: typeof es = {
     invite: "Invite a collaborator", uploadingNow: "Uploading", idle: "No job right now", speed: "Speed", speedAvg: "5 min average · now {{now}}", speedPeak: "peak {{speed}} · {{when}}", totals: "{{done}} published · {{failed}} failed · {{up}} uploaded", device: "Computer", anonymous: "No nick", seen: "seen {{when}}",
     name: "Name", status: "Status", lastSeen: "Last seen", done: "Completed", revoke: "Revoke", revoked: "Revoked", outdated: "Outdated (< v{{min}})", outdatedNotice_one: "{{count}} online collaborator is below v{{min}} and will not receive jobs until updated.", outdatedNotice_other: "{{count}} online collaborators are below v{{min}} and will not receive jobs until updated.", empty: "No workers yet.", nick: "Nick: {{nick}}",
     confirmRevoke: "Revoke this worker? It loses access and its active job goes back to the queue.",
+    blocked: {
+      title: "Blocked AllDebrid APIs", hint: "They get no AllDebrid jobs until the block ends; NZB jobs go on. After that they are tried again on their own.",
+      from: "Since {{when}}", until: "Until {{when}}", fingerprint: "fingerprint {{id}}", noFingerprint: "no fingerprint", unknownWorker: "Deleted worker",
+      unblock: "Unblock", confirm: "Unblock the AllDebrid API of {{who}}? It will get jobs again; if AllDebrid refuses it once more, it will be blocked again.",
+      failed: "Could not unblock: {{error}}",
+      suspended: "Suspended by AllDebrid", ip: "AllDebrid blocked its connection (IP)", server: "AllDebrid does not accept its connection (VPN or server)",
+      magnets: "Magnet list full", premium: "Not premium", other: "Refused by AllDebrid",
+    },
   },
   media: { movies: "Films", series: "Series", all: "All", kind: "Type", movie: "Film", serie: "Series", tmdb_id: "TMDB id", season: "Season", episode: "Episode", quality: "Quality", audio: "Audio", missing: "No data", edit: "Edit", save: "Save", cancel: "Cancel" },
   catalog: {
