@@ -70,6 +70,8 @@ export const NEW_BOT: BotInput = {
   reply_to: "mentions",
   spontaneous: 0,
   delay_secs: 25,
+  quiet_mins: 5,
+  hold_mins: 2,
   personality: PERSONALITY,
   faq: FAQ,
   memory: 10,

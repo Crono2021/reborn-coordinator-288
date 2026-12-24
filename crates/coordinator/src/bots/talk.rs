@@ -6,10 +6,16 @@
 //! soon as somebody else joins in, the bot leaves them to it until it is called
 //! or the topic goes quiet again.
 
-/// Without messages for this long, the next one starts a conversation.
-const QUIET_SECS: i64 = 300;
-/// Messages of others after which an answer nobody asked for comes late.
-const MOST_OTHERS: u32 = 1;
+/// Why the bot may answer a message.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Open {
+    /// It calls the bot.
+    Called,
+    /// It goes on with what the bot told that person.
+    Follows,
+    /// It breaks the silence: people go first.
+    Starts,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Speaker {
@@ -22,7 +28,7 @@ enum Speaker {
 pub struct Talk {
     last: Option<(Speaker, i64)>,
     /// Who the bot may still answer without being called.
-    open_to: Option<i64>,
+    open_to: Option<(i64, Open)>,
     pending: Vec<Pending>,
 }
 
@@ -35,7 +41,8 @@ pub struct Pending {
     pub text: String,
     pub quoted: String,
     from: i64,
-    others: u32,
+    /// Somebody else has written since.
+    others: bool,
     /// To be answered whatever happens meanwhile.
     sure: bool,
     /// The answer is being written: nothing else joins it.
@@ -44,23 +51,44 @@ pub struct Pending {
 
 impl Pending {
     fn in_time(&self) -> bool {
-        self.sure || self.others <= MOST_OTHERS
+        self.sure || !self.others
     }
 }
 
 impl Talk {
-    /// Notes a message and says whether it is open to the bot.
-    pub fn hears(&mut self, from: i64, at: i64, called: bool, for_another: bool) -> bool {
-        let starts = self.last.is_none_or(|(_, t)| at - t >= QUIET_SECS);
-        let follows = matches!(self.last, Some((Speaker::Bot(to), _)) if to == from);
-        let open = called || (!for_another && (starts || follows || self.open_to == Some(from)));
-        self.open_to = open.then_some(from);
+    /// Notes a message and says whether it is open to the bot. `quiet` are the
+    /// seconds without messages after which the next one starts a conversation.
+    pub fn hears(
+        &mut self,
+        from: i64,
+        at: i64,
+        quiet: i64,
+        called: bool,
+        for_another: bool,
+    ) -> Option<Open> {
+        let open = if called {
+            Some(Open::Called)
+        } else if for_another {
+            None
+        } else if self.last.is_none_or(|(_, t)| at - t >= quiet) {
+            Some(Open::Starts)
+        } else if matches!(self.last, Some((Speaker::Bot(to), _)) if to == from) {
+            Some(Open::Follows)
+        } else {
+            // In several messages.
+            let before = self.open_to.filter(|(who, _)| *who == from);
+            before.map(|(_, why)| match why {
+                Open::Starts => Open::Starts,
+                _ => Open::Follows,
+            })
+        };
+        self.open_to = open.map(|why| (from, why));
         self.last = Some((Speaker::Person(from), at));
         for p in &mut self.pending {
-            p.others += u32::from(p.from != from);
+            p.others |= p.from != from;
         }
         // Whoever was going to be answered is now talking to somebody else.
-        if !open {
+        if open.is_none() {
             self.pending.retain(|p| p.sure || p.from != from);
         }
         open
@@ -80,7 +108,7 @@ impl Talk {
                 text: String::new(),
                 quoted: String::new(),
                 from,
-                others: 0,
+                others: false,
                 sure: false,
                 writing: false,
             },
@@ -89,7 +117,7 @@ impl Talk {
         p.numbers.push(n);
         p.called |= called;
         p.sure |= sure;
-        p.others = 0;
+        p.others = false;
         if !p.text.is_empty() {
             p.text.push('\n');
         }
@@ -127,7 +155,7 @@ impl Talk {
 
     /// It was not for the bot after all.
     pub fn not_for_bot(&mut self, from: i64) {
-        if self.open_to == Some(from) {
+        if self.open_to.is_some_and(|(who, _)| who == from) {
             self.open_to = None;
         }
     }
@@ -151,64 +179,85 @@ mod tests {
 
     const ANA: i64 = 1;
     const LUIS: i64 = 2;
-    const EVA: i64 = 3;
 
     #[test]
     fn joins_what_opens_a_conversation_and_then_lets_it_flow() {
         let mut t = Talk::default();
-        assert!(t.hears(ANA, 1_000, false, false), "it was quiet");
+        assert!(
+            t.hears(ANA, 1_000, 300, false, false).is_some(),
+            "it was quiet"
+        );
         t.answered(ANA, 1_020);
-        assert!(!t.hears(LUIS, 1_030, false, false), "not said to the bot");
-        assert!(!t.hears(ANA, 1_040, false, false), "now they talk");
-        assert!(!t.hears(LUIS, 1_339, false, false), "not quiet for long");
-        assert!(t.hears(LUIS, 1_639, false, false), "five minutes");
+        assert!(
+            t.hears(LUIS, 1_030, 300, false, false).is_none(),
+            "not said to the bot"
+        );
+        assert!(
+            t.hears(ANA, 1_040, 300, false, false).is_none(),
+            "now they talk"
+        );
+        assert!(
+            t.hears(LUIS, 1_339, 300, false, false).is_none(),
+            "not quiet for long"
+        );
+        assert!(
+            t.hears(LUIS, 1_639, 300, false, false).is_some(),
+            "five minutes"
+        );
     }
 
     #[test]
     fn goes_on_with_whoever_it_answered() {
         let mut t = Talk::default();
-        t.hears(ANA, 1_000, false, false);
+        t.hears(ANA, 1_000, 300, false, false);
         t.answered(ANA, 1_020);
-        assert!(t.hears(ANA, 1_030, false, false));
-        assert!(t.hears(ANA, 1_031, false, false), "in two messages");
+        assert!(t.hears(ANA, 1_030, 300, false, false).is_some());
+        assert!(
+            t.hears(ANA, 1_031, 300, false, false).is_some(),
+            "in two messages"
+        );
         t.answered(ANA, 1_050);
-        assert!(!t.hears(ANA, 1_060, false, true), "answers another");
-        assert!(!t.hears(ANA, 1_061, false, false));
+        assert!(
+            t.hears(ANA, 1_060, 300, false, true).is_none(),
+            "answers another"
+        );
+        assert!(t.hears(ANA, 1_061, 300, false, false).is_none());
     }
 
     #[test]
     fn whoever_calls_it_is_always_heard() {
         let mut t = Talk::default();
-        t.hears(ANA, 1_000, false, false);
-        t.hears(LUIS, 1_001, false, false);
-        assert!(t.hears(ANA, 1_002, true, true));
-        assert!(t.hears(ANA, 1_003, false, false), "still telling it");
-        assert!(!t.hears(LUIS, 1_004, false, false));
+        t.hears(ANA, 1_000, 300, false, false);
+        t.hears(LUIS, 1_001, 300, false, false);
+        assert!(t.hears(ANA, 1_002, 300, true, true).is_some());
+        assert!(
+            t.hears(ANA, 1_003, 300, false, false).is_some(),
+            "still telling it"
+        );
+        assert!(t.hears(LUIS, 1_004, 300, false, false).is_none());
     }
 
     #[test]
     fn what_others_talk_about_meanwhile_leaves_it_out() {
         let mut t = Talk::default();
-        t.hears(ANA, 1_000, false, false);
+        t.hears(ANA, 1_000, 300, false, false);
         t.wait(ANA, 1, false, false, "hola", "");
-        t.hears(LUIS, 1_001, false, false);
-        assert!(t.take(1).is_some(), "one answer more is no trouble");
-        t.hears(EVA, 1_002, false, false);
-        assert!(!t.finish(1), "they went on while it was writing");
+        t.hears(LUIS, 1_001, 300, false, false);
+        assert!(t.take(1).is_none(), "somebody else goes first");
 
         t.wait(ANA, 1, false, false, "hola", "");
-        t.hears(LUIS, 1_001, false, false);
-        t.hears(EVA, 1_002, false, false);
-        assert!(t.take(1).is_none(), "too late");
+        assert!(t.take(1).is_some());
+        t.hears(LUIS, 1_002, 300, false, false);
+        assert!(!t.finish(1), "somebody wrote while it did");
 
         t.wait(ANA, 1, false, false, "hola", "");
-        t.hears(LUIS, 1_001, false, false);
-        t.hears(ANA, 1_002, false, false);
+        t.hears(LUIS, 1_001, 300, false, false);
+        t.hears(ANA, 1_002, 300, false, false);
         assert!(t.take(1).is_none(), "she is talking to Luis");
 
         t.wait(ANA, 1, true, true, "bot, hola", "");
         for _ in 0..5 {
-            t.hears(LUIS, 1_001, false, false);
+            t.hears(LUIS, 1_001, 300, false, false);
         }
         assert!(t.take(1).is_some(), "she called it");
     }
@@ -216,9 +265,9 @@ mod tests {
     #[test]
     fn several_messages_of_one_person_are_answered_once() {
         let mut t = Talk::default();
-        t.hears(ANA, 1_000, true, false);
+        t.hears(ANA, 1_000, 300, true, false);
         t.wait(ANA, 1, true, true, "bot", "lo de antes");
-        assert!(t.hears(ANA, 1_002, false, false));
+        assert!(t.hears(ANA, 1_002, 300, false, false).is_some());
         t.wait(ANA, 2, false, false, "qué tal", "");
         t.wait(LUIS, 3, true, true, "bot, y yo?", "");
         assert!(t.take(1).is_none());
@@ -238,17 +287,33 @@ mod tests {
     #[test]
     fn what_was_for_someone_else_closes_the_conversation() {
         let mut t = Talk::default();
-        t.hears(ANA, 1_000, false, false);
+        t.hears(ANA, 1_000, 300, false, false);
         t.not_for_bot(ANA);
-        assert!(!t.hears(ANA, 1_001, false, false));
+        assert!(t.hears(ANA, 1_001, 300, false, false).is_none());
     }
 
     #[test]
     fn answering_one_does_not_cut_off_another() {
         let mut t = Talk::default();
-        t.hears(ANA, 1_000, true, false);
-        t.hears(LUIS, 1_010, true, false);
+        t.hears(ANA, 1_000, 300, true, false);
+        t.hears(LUIS, 1_010, 300, true, false);
         t.answered(ANA, 1_015);
-        assert!(t.hears(LUIS, 1_020, false, false), "still asking");
+        assert!(
+            t.hears(LUIS, 1_020, 300, false, false).is_some(),
+            "still asking"
+        );
+    }
+
+    #[test]
+    fn tells_who_breaks_the_silence_from_who_talks_to_it() {
+        let mut t = Talk::default();
+        let mut says = |who, at, called| t.hears(who, at, 300, called, false);
+        assert_eq!(says(ANA, 1_000, false), Some(Open::Starts));
+        assert_eq!(says(ANA, 1_005, false), Some(Open::Starts));
+        assert_eq!(says(ANA, 1_010, true), Some(Open::Called));
+        assert_eq!(says(ANA, 1_015, false), Some(Open::Follows));
+        t.answered(ANA, 1_030);
+        let why = t.hears(ANA, 1_040, 300, false, false);
+        assert_eq!(why, Some(Open::Follows));
     }
 }

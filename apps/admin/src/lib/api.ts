@@ -23,6 +23,10 @@ export interface BotOptions {
   spontaneous: number;
   /** Seconds it takes to answer, more or less. */
   delay_secs: number;
+  /** Minutes of silence before it answers what is said to everybody. */
+  quiet_mins: number;
+  /** Minutes it then leaves for others to answer first. */
+  hold_mins: number;
   personality: string;
   faq: string;
   memory: number;

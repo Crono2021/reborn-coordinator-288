@@ -10,6 +10,8 @@ type Msg = { tone: "good" | "bad" | "info"; text: string };
 
 const SPONTANEOUS = [0, 2, 5, 10, 20, 35];
 const DELAYS = [0, 5, 10, 15, 25, 40, 60];
+const QUIET = [2, 5, 10, 15, 30, 60];
+const HOLD = [0, 1, 2, 3, 5, 10];
 const MEMORY = [0, 5, 10, 20, 30];
 
 const message = (e: unknown) => {
@@ -199,6 +201,8 @@ function BotForm({ initial, saved, onSaved, onCancel }: { initial: BotInput; sav
   const seen = saved?.status.seen_chats ?? [];
   const times = [...new Set([...SPONTANEOUS, form.spontaneous])].sort((a, b) => a - b);
   const delays = [...new Set([...DELAYS, form.delay_secs])].sort((a, b) => a - b);
+  const quiet = [...new Set([...QUIET, form.quiet_mins])].sort((a, b) => a - b);
+  const hold = [...new Set([...HOLD, form.hold_mins])].sort((a, b) => a - b);
   const memory = [...new Set([...MEMORY, form.memory])].sort((a, b) => a - b);
   return (
     <div className="space-y-5 rounded-lg border border-line bg-surface-2 p-4">
@@ -269,6 +273,23 @@ function BotForm({ initial, saved, onSaved, onCancel }: { initial: BotInput; sav
           </Select>
           {form.reply_to === "everyone" && <Hint>{t("bots.replyEveryoneHint")}</Hint>}
         </div>
+        {form.reply_to === "everyone" && (
+          <>
+            <div>
+              <Label htmlFor="bot-quiet">{t("bots.quiet")}</Label>
+              <Select id="bot-quiet" className="w-full" value={form.quiet_mins} onChange={(e) => set({ quiet_mins: Number(e.target.value) })}>
+                {quiet.map((n) => <option key={n} value={n}>{t("bots.quietMins", { n })}</option>)}
+              </Select>
+            </div>
+            <div>
+              <Label htmlFor="bot-hold">{t("bots.hold")}</Label>
+              <Select id="bot-hold" className="w-full" value={form.hold_mins} onChange={(e) => set({ hold_mins: Number(e.target.value) })}>
+                {hold.map((n) => <option key={n} value={n}>{n ? t("bots.holdMins", { n }) : t("bots.delayNone")}</option>)}
+              </Select>
+              <Hint>{t("bots.holdHint")}</Hint>
+            </div>
+          </>
+        )}
         <div>
           <Label htmlFor="bot-spontaneous">{t("bots.spontaneous")}</Label>
           <Select id="bot-spontaneous" className="w-full" disabled={form.reply_to === "everyone"} value={form.spontaneous} onChange={(e) => set({ spontaneous: Number(e.target.value) })}>

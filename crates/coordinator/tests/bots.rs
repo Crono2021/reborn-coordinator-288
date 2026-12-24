@@ -33,6 +33,8 @@ struct Fake {
     quiet_on: Mutex<Option<&'static str>>,
     /// Refuses every request that brings tools.
     refuses_tools: Mutex<bool>,
+    /// Real address the requests to the AI are passed on to ([`rehearsal`]).
+    real: Mutex<Option<String>>,
     /// The next request is never answered.
     hangs: Mutex<bool>,
     /// How many requests fail before it works again.
@@ -81,6 +83,13 @@ async fn chat(State(f): State<Arc<Fake>>, h: HeaderMap, b: Bytes) -> (StatusCode
     let b: Value = serde_json::from_slice(&b).unwrap();
     let key = h["authorization"].to_str().unwrap().replace("Bearer ", "");
     f.asked.lock().unwrap().push((key.clone(), b.clone()));
+    let real = f.real.lock().unwrap().clone();
+    if let Some(url) = real {
+        let r = reqwest::Client::new().post(url).bearer_auth(key).json(&b);
+        let r = r.send().await.unwrap();
+        let status = StatusCode::from_u16(r.status().as_u16()).unwrap();
+        return (status, Json(r.json().await.unwrap_or_default()));
+    }
     {
         let hangs = std::mem::take(&mut *f.hangs.lock().unwrap());
         if hangs {
@@ -173,7 +182,7 @@ async fn start() -> Env {
 fn bot(changes: Value) -> Value {
     let mut b = json!({
         "name": "Rebornito", "enabled": true, "telegram_token": TOKEN,
-        "chat_id": CHAT.to_string(), "personality": "Vacilón",
+        "chat_id": CHAT.to_string(), "personality": "Vacilón", "hold_mins": 0,
         "faq": "## Límites\nSe cambian en Ajustes.",
         "primary": {"provider": "cloudflare", "account_id": "a".repeat(32),
                     "api_key": MAIN_KEY, "model": "@cf/zai-org/glm-4.7-flash"},
@@ -674,15 +683,19 @@ async fn goes_on_reading_while_it_waits_to_answer() {
     e.say(1, 7, "buenas", topic(42));
     e.say(2, 8, "qué tal", topic(42));
     e.say(3, 9, "aquí estamos", topic(42));
+    // One person answers another: the AI is not even asked.
+    e.say(4, 7, "alguien sabe esto?", topic(44));
+    e.say(5, 8, "yo", topic(44));
     // One person in two messages: one answer.
-    e.say(4, 7, "me aburro", topic(43));
-    e.say(5, 7, "y mucho", topic(43));
+    e.say(6, 7, "me aburro", topic(43));
+    e.say(7, 7, "y mucho", topic(43));
     e.settled().await;
     assert!(e.sent().is_empty(), "it takes its time");
     tokio::time::sleep(Duration::from_secs(5)).await;
     let sent = e.sent();
     assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0]["reply_parameters"]["message_id"], 5);
+    assert_eq!(sent[0]["reply_parameters"]["message_id"], 7);
+    assert_eq!(e.asked().len(), 1);
     let user = e.asked()[0].1["messages"][1]["content"].to_string();
     assert!(user.contains("me aburro\\ny mucho"), "{user}");
 }
@@ -710,4 +723,105 @@ async fn knows_when_its_boss_talks_to_it() {
     assert!(ask(1, 1).contains("P7 propietario no es ni propietario ni administrador"));
     assert!(ask(1, 1).contains("P1 (propietario): @reborn_bot cállate"));
     assert!(!ask(2, 1).contains("tu jefe") && !ask(2, 0).contains("no cuela"));
+}
+
+#[tokio::test]
+async fn leaves_people_answer_first() {
+    let e = start().await;
+    e.save(json!({"reply_to": "everyone", "hold_mins": 2}))
+        .await;
+    e.say(1, 7, "buenas", json!({}));
+    // Written two minutes ago: nobody has answered it.
+    let old = json!({"is_topic_message": true, "message_thread_id": 42,
+        "date": reborn_coordinator::api::now() - 119});
+    e.say(2, 7, "hay alguien?", old);
+    let called = json!({"is_topic_message": true, "message_thread_id": 43});
+    e.say(3, 7, "Rebornito hola", called);
+    e.settled().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let to: Vec<_> = e
+        .sent()
+        .iter()
+        .map(|m| m["reply_parameters"]["message_id"].clone())
+        .collect();
+    assert_eq!(to, [3], "called: at once; the others wait");
+    assert_eq!(e.asked().len(), 1, "and spend nothing meanwhile");
+}
+
+/// Plays conversations with the real AI and shows them, without Telegram. The
+/// file of `REHEARSAL` has the bot as the panel sends it and the scenes: each
+/// one is a topic with `[second, person, words, seconds of silence before]`.
+/// Person 1 is the owner of the group.
+#[tokio::test]
+#[ignore = "talks to the real AI"]
+async fn rehearsal() {
+    let file = std::env::var("REHEARSAL").unwrap();
+    let play: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let e = start().await;
+    let account = play["bot"]["primary"]["account_id"].as_str().unwrap();
+    *e.fake.real.lock().unwrap() = Some(format!(
+        "https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions"
+    ));
+    e.bots.save(input(play["bot"].clone())).await.unwrap();
+    let scenes = play["scenes"].as_array().unwrap();
+    let mut lines = Vec::new();
+    for (i, scene) in scenes.iter().enumerate() {
+        for l in scene["lines"].as_array().unwrap() {
+            lines.push((l[0].as_u64().unwrap(), i, l.clone()));
+        }
+    }
+    lines.sort_by_key(|(at, i, _)| (*at, *i));
+    let mut shown = vec![Vec::new(); scenes.len()];
+    let mut seen = 0;
+    let started = std::time::Instant::now();
+    let end = play["seconds"].as_u64().unwrap();
+    let mut id = 100;
+    let mut skipped = vec![0; scenes.len()];
+    while started.elapsed().as_secs() < end {
+        let now = started.elapsed().as_secs();
+        while lines.first().is_some_and(|(at, _, _)| *at <= now) {
+            let (_, i, l) = lines.remove(0);
+            let (who, text) = (l[1].as_str().unwrap(), l[2].as_str().unwrap());
+            let person = play["people"][who].as_i64().unwrap();
+            skipped[i] += l[3].as_i64().unwrap_or(0);
+            id += 1;
+            let mut m = json!({"is_topic_message": true, "message_thread_id": i + 1000,
+                "date": reborn_coordinator::api::now() + skipped[i],
+                "from": {"id": person, "is_bot": false, "first_name": who}});
+            if let Some(to) = l[4].as_str() {
+                let to_id = play["people"][to].as_i64().unwrap_or(99);
+                m["reply_to_message"] =
+                    json!({"message_id": 5, "text": "…", "from": {"id": to_id, "first_name": to}});
+            }
+            e.say(id, person, text, m);
+            shown[i].push(format!("{now:>4} s  {who}: {text}"));
+        }
+        let sent = e.sent();
+        for m in &sent[seen..] {
+            let i = m["message_thread_id"].as_u64().unwrap() as usize - 1000;
+            let text = m["text"].as_str().unwrap();
+            shown[i].push(format!("{now:>4} s  >>> BOT: {text}"));
+        }
+        seen = sent.len();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for (scene, l) in scenes.iter().zip(shown) {
+        println!(
+            "\n## {}\n{}",
+            scene["title"].as_str().unwrap(),
+            l.join("\n")
+        );
+    }
+    let list = e.bots.list().await.unwrap();
+    println!(
+        "\nIA: {} preguntas, {} neuronas; {}",
+        e.asked().len(),
+        list[0]["neurons_today"],
+        list[0]["status"]["ai_error"]
+    );
+    for (_, a) in e.asked() {
+        let u = a["messages"][1]["content"].as_str().unwrap();
+        let head: String = u.chars().take(60).collect();
+        println!("  - {} letras: {head:?}", a.to_string().chars().count());
+    }
 }

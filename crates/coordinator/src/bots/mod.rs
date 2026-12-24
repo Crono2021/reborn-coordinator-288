@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use talk::Talk;
+use talk::{Open, Talk};
 use tokio::task::JoinSet;
 
 /// `settings` key with every bot (JSON list of [`Bot`]).
@@ -98,6 +98,11 @@ pub struct BotOptions {
     pub spontaneous: u8,
     /// Seconds it takes to answer, more or less: at once looks like a bot.
     pub delay_secs: u8,
+    /// Minutes of silence after which it may answer what is said to everybody.
+    pub quiet_mins: u8,
+    /// Minutes it leaves then for somebody else to answer first. If they do,
+    /// it asks the AI nothing.
+    pub hold_mins: u8,
     pub personality: String,
     pub faq: String,
     /// Messages of the conversation it remembers.
@@ -123,6 +128,8 @@ impl Default for BotOptions {
             reply_to: ReplyTo::Mentions,
             spontaneous: 0,
             delay_secs: 0,
+            quiet_mins: 5,
+            hold_mins: 2,
             personality: String::new(),
             faq: String::new(),
             memory: 10,
@@ -228,6 +235,9 @@ impl Bot {
         }
         if o.spontaneous > 100 || o.memory > 30 {
             return Err("the bot remembers at most 30 messages and joins in at most 100 %");
+        }
+        if !(1..=240).contains(&o.quiet_mins) || o.hold_mins > 30 {
+            return Err("the silence goes from 1 to 240 minutes, and the wait up to 30");
         }
         if o.delay_secs > 60 {
             return Err("the bot takes at most 60 seconds to answer");
@@ -355,6 +365,10 @@ struct Job {
     boss: Option<&'static str>,
     /// It is known that it does not.
     nobody: bool,
+    /// Somebody else may answer first.
+    hold: bool,
+    /// It goes on with what the bot has just told that person.
+    follows: bool,
 }
 
 /// Aborts the task when dropped, so no bot outlives its configuration.
@@ -805,10 +819,11 @@ impl Bots {
                         if let Some(me) = &me {
                             let m = &u["message"];
                             if let Some(job) = self.message(&bot, me, &live, started, m).await {
+                                let now = bot.options.delay_secs == 0 && !job.hold;
                                 let task =
                                     Arc::clone(&self).reply(bot.clone(), Arc::clone(&live), job);
                                 // It goes on reading while it waits to answer.
-                                if bot.options.delay_secs == 0 {
+                                if now {
                                     task.await;
                                 } else {
                                     answers.spawn(task);
@@ -905,11 +920,13 @@ impl Bots {
             || (addresses(words(m), &o.name) && !words(m).is_empty())
             || (quoted["from"]["id"].as_i64() == Some(me.id) && !words(m).is_empty());
         let mut l = live.lock().unwrap();
-        let open =
-            l.talks
-                .entry(topic)
-                .or_default()
-                .hears(from, sent, called, for_another(m, quoted));
+        let open = l.talks.entry(topic).or_default().hears(
+            from,
+            sent,
+            i64::from(o.quiet_mins) * 60,
+            called,
+            for_another(m, quoted),
+        );
         if !more_of_album || !words(m).is_empty() {
             let shown = match boss {
                 Some(b) => format!("{who} ({b})"),
@@ -925,7 +942,7 @@ impl Bots {
         let joins = now - sent <= FRESH_SECS
             && !for_another(m, quoted)
             && match o.reply_to {
-                ReplyTo::Everyone => open,
+                ReplyTo::Everyone => open.is_some(),
                 ReplyTo::Mentions => chance(o.spontaneous),
             };
         if !(called || joins) {
@@ -955,6 +972,8 @@ impl Bots {
             from,
             who,
             boss,
+            follows: open == Some(Open::Follows),
+            hold: !sure && open == Some(Open::Starts) && o.hold_mins > 0,
             nobody: o.obey_admins && boss.is_none() && !l.bosses.is_empty(),
         })
     }
@@ -997,7 +1016,13 @@ impl Bots {
         // Counted from when it was written, so a queue of messages does not
         // add up their waits.
         let age = crate::api::now() - job.sent;
-        let wait = human_wait(o.delay_secs, random_percent(), age);
+        let wait = if job.hold {
+            let hold = Duration::from_secs(u64::from(o.hold_mins) * 60);
+            let more = Duration::from_millis(200 * u64::from(random_percent()));
+            (hold + more).saturating_sub(Duration::from_secs(age.max(0) as u64))
+        } else {
+            human_wait(o.delay_secs, random_percent(), age)
+        };
         let typing = typing_time(wait, random_percent());
         tokio::time::sleep(wait - typing).await;
         // The next one is thought once this one is said.
@@ -1372,7 +1397,13 @@ fn question(job: &Job, p: &talk::Pending, before: &str, after: &str) -> String {
     if !after.is_empty() {
         s.push_str(&format!("\n\nMientras tanto han escrito:\n{after}"));
     }
-    if !p.called {
+    if !p.called && job.follows {
+        s.push_str(&format!(
+            "\n\nLo último lo dijiste tú, a {who}, y nadie más ha escrito: lo normal es que siga \
+             hablando contigo. Contéstale a lo que dice, sin repetirte. Contesta solo {SILENCE} si \
+             está claro que se lo dice a otra persona."
+        ));
+    } else if !p.called {
         s.push_str(&format!(
             "\n\nContesta solo {SILENCE} en estos tres casos:\n\
              1. {who} le pregunta, le pide o le propone algo a otra persona concreta.\n\
