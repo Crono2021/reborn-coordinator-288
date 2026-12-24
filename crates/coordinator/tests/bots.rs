@@ -731,9 +731,9 @@ async fn leaves_people_answer_first() {
     e.save(json!({"reply_to": "everyone", "hold_mins": 2}))
         .await;
     e.say(1, 7, "buenas", json!({}));
-    // Written two minutes ago: nobody has answered it.
+    // Written a minute ago: still too soon.
     let old = json!({"is_topic_message": true, "message_thread_id": 42,
-        "date": reborn_coordinator::api::now() - 119});
+        "date": reborn_coordinator::api::now() - 60});
     e.say(2, 7, "hay alguien?", old);
     let called = json!({"is_topic_message": true, "message_thread_id": 43});
     e.say(3, 7, "Rebornito hola", called);
@@ -848,4 +848,38 @@ async fn keeps_long_texts_and_sends_what_it_is_told() {
     assert!(system(1).matches("relleno").count() == 12_000);
     let long = bot(json!({"id": id, "faq": "x".repeat(400_001)}));
     assert!(e.bots.save(input(long)).await.is_err());
+}
+
+#[tokio::test]
+async fn is_sent_to_help_somebody_by_naming_it_alone() {
+    let e = start().await;
+    e.save(json!({"reply_to": "everyone", "hold_mins": 2}))
+        .await;
+    let quoting = |id: i64, from: i64, text: &str| {
+        json!({"reply_to_message": {"message_id": id, "text": text,
+            "from": {"id": from, "first_name": format!("P{from}")}}})
+    };
+    // It was leaving others two minutes to answer it.
+    e.say(1, 7, "me sale AUTH_BLOCKED", json!({}));
+    e.say(2, 1, "@reborn_bot", quoting(1, 7, "me sale AUTH_BLOCKED"));
+    // The one helped goes on; the one who sent it does not.
+    e.say(3, 7, "y ahora?", json!({}));
+    e.say(4, 1, "gracias", json!({}));
+    // With more words, or under its own message, it answers who writes.
+    e.say(5, 1, "@reborn_bot qué dices?", quoting(1, 7, "x"));
+    e.say(6, 1, "@reborn_bot", quoting(90, 99, "x"));
+    e.settled().await;
+    let to: Vec<_> = e
+        .sent()
+        .iter()
+        .map(|m| m["reply_parameters"]["message_id"].clone())
+        .collect();
+    assert_eq!(to, [1, 3, 5, 6]);
+    let first = e.asked()[0].1["messages"][1]["content"].to_string();
+    assert!(
+        first.contains("P7 ha escrito en el grupo:\\nme sale AUTH_BLOCKED")
+            && first.contains("P1 te ha mencionado")
+            && !first.contains("tu jefe"),
+        "{first}"
+    );
 }

@@ -153,6 +153,16 @@ impl Talk {
         i.is_some_and(|i| self.pending.remove(i).in_time())
     }
 
+    /// Forgets what was waiting of a person, to answer it for another reason.
+    /// `false` if its answer is already being written.
+    pub fn take_over(&mut self, from: i64) -> bool {
+        if self.pending.iter().any(|p| p.from == from && p.writing) {
+            return false;
+        }
+        self.pending.retain(|p| p.from != from);
+        true
+    }
+
     /// It was not for the bot after all.
     pub fn not_for_bot(&mut self, from: i64) {
         if self.open_to.is_some_and(|(who, _)| who == from) {

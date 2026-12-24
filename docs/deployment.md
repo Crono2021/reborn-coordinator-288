@@ -70,7 +70,8 @@ coincide, por ejemplo tras una actualización, se usa el que va dentro.
 En el panel → *Ajustes* → *Bots*: cada bot tiene su token de Telegram, su clave
 y Account ID de Cloudflare Workers AI, su modelo, su grupo, su personalidad y su
 FAQ. Contesta en el grupo cuando lo mencionan (o siempre) y solo consulta: no
-cambia nada del coordinador. Las claves se guardan en la base de datos del
+cambia nada del coordinador. Si alguien responde a otra persona
+poniendo solo la mención del bot, este contesta a esa persona. Las claves se guardan en la base de datos del
 coordinador y el panel nunca las devuelve. Los mensajes que lee para contestar,
 con el nombre de quien escribe, se envían a Cloudflare; la conversación se
 recuerda solo en memoria. El panel enseña cuánto han gastado hoy los bots de lo

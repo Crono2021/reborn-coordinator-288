@@ -362,8 +362,12 @@ struct Job {
     topic: Option<i64>,
     message_id: i64,
     sent: i64,
+    /// Who wrote what makes the bot answer.
     from: i64,
+    /// Whom it answers: somebody else when `from` sends it to help.
+    to: i64,
     who: String,
+    sent_by: Option<String>,
     /// What it is in the group, if it gives the orders.
     boss: Option<&'static str>,
     /// It is known that it does not.
@@ -922,6 +926,18 @@ impl Bots {
         let called = mentions(words(m), &me.username)
             || (addresses(words(m), &o.name) && !words(m).is_empty())
             || (quoted["from"]["id"].as_i64() == Some(me.id) && !words(m).is_empty());
+        // Naming the bot, and nothing else, under a message of somebody: it is
+        // sent to answer that one.
+        let help = match (author(quoted), quoted["message_id"].as_i64()) {
+            (Some((to, name)), Some(id))
+                if to != me.id
+                    && !quoted_text.is_empty()
+                    && only_calls(words(m), &me.username, &o.name) =>
+            {
+                Some((to, person(name), id, self.boss(bot, live, to, now).await))
+            }
+            _ => None,
+        };
         let mut l = live.lock().unwrap();
         let open = l.talks.entry(topic).or_default().hears(
             from,
@@ -940,6 +956,30 @@ impl Bots {
         // Nothing to answer, but what comes next may be about it.
         if words(m).is_empty() {
             return None;
+        }
+        if let Some((to, name, message_id, boss)) = help {
+            let n = l.count;
+            let talk = l.talks.entry(topic).or_default();
+            talk.not_for_bot(from);
+            if !talk.take_over(to) {
+                return None;
+            }
+            let text: String = quoted_text.chars().take(2_000).collect();
+            talk.wait(to, n, true, true, &text, "");
+            return Some(Job {
+                n,
+                topic,
+                message_id,
+                sent,
+                from,
+                to,
+                who: name,
+                sent_by: Some(who),
+                boss,
+                nobody: false,
+                hold: false,
+                follows: false,
+            });
         }
         // When it is behind, only whoever calls it matters.
         let joins = now - sent <= FRESH_SECS
@@ -973,7 +1013,9 @@ impl Bots {
             message_id,
             sent,
             from,
+            to: from,
             who,
+            sent_by: None,
             boss,
             follows: open == Some(Open::Follows),
             hold: !sure && open == Some(Open::Starts) && o.hold_mins > 0,
@@ -1103,7 +1145,7 @@ impl Bots {
             l.status.backup_today += u32::from(reserve);
             remember(&mut l, o.memory, job.topic, &o.name, &answer);
             let talk = l.talks.entry(job.topic).or_default();
-            talk.answered(job.from, now);
+            talk.answered(job.to, now);
         }
     }
 
@@ -1393,7 +1435,16 @@ fn question(job: &Job, p: &talk::Pending, before: &str, after: &str) -> String {
         s.push_str(&format!("Responde a este mensaje de {}\n\n", p.quoted));
     }
     if p.called {
-        s.push_str(&format!("Te escribe {who}:\n{text}"));
+        match &job.sent_by {
+            None => s.push_str(&format!("Te escribe {who}:\n{text}")),
+            Some(by) => s.push_str(&format!(
+                "{who} ha escrito en el grupo:\n{text}\n\n\
+                 {by} te ha mencionado respondiendo a ese mensaje, sin decir nada más: quiere que \
+                 le contestes tú a {who}. Si tiene una duda o un problema, ayúdale de verdad; si \
+                 no, dile algo que venga a cuento. Háblale a {who}, no a {by}, y no cuentes que te \
+                 han llamado."
+            )),
+        }
     } else {
         s.push_str(&format!("{who} acaba de escribir en el grupo:\n{text}"));
     }
@@ -1580,6 +1631,18 @@ fn addresses(text: &str, name: &str) -> bool {
             .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
 }
 
+/// Whether `text` is the bot's name or its `@name` and nothing else.
+fn only_calls(text: &str, username: &str, name: &str) -> bool {
+    let username = format!("@{}", username.to_lowercase());
+    let name = faq::fold(name.trim());
+    let mut rest = faq::fold(text).replace(&username, " ");
+    if !name.is_empty() {
+        rest = rest.replacen(&name, " ", 1);
+    }
+    (mentions(text, &username[1..]) || addresses(text, &name))
+        && !rest.contains(|c: char| c.is_alphanumeric())
+}
+
 /// Figures of the queue and the community, in a few lines.
 fn figures(s: &Store, now: i64, offline_after: i64) -> Result<String, StoreError> {
     let st = s.stats(now, offline_after)?;
@@ -1753,6 +1816,16 @@ mod tests {
         let b = bosses(&list);
         assert_eq!((b.len(), b[&1], b[&2]), (2, "propietario", "administrador"));
         assert!(bosses(&json!(true)).is_empty());
+    }
+
+    #[test]
+    fn knows_when_it_is_only_named() {
+        let only = |t| only_calls(t, "Rufino_Bot", "Rufino");
+        assert!(
+            only("@rufino_bot") && only(" @Rufino_Bot 👆") && only("rufino!") && only("Rufino")
+        );
+        assert!(!only("@rufino_bot ayúdale") && !only("rufinos") && !only("hola") && !only("👆"));
+        assert!(!only("@rufino_bot2"));
     }
 
     #[test]
