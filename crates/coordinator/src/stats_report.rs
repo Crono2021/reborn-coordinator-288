@@ -376,30 +376,34 @@ fn local_time(now: i64) -> String {
     }
 }
 
-/// «las 07:00», «ayer a las 22:00» or «el 21/12 a las 22:00», to follow
-/// «desde». It is the real moment, so it is right with any hours.
-fn since(then: i64, now: i64) -> String {
+/// The time the message covers: `08:00 → 09:00`, `ayer 22:00 → 10:00` or
+/// `21/12 22:00 → 10:00`. They are the real moments, so it is right with any
+/// hours. Only the end within the same minute.
+fn time_range(then: i64, now: i64) -> String {
+    let end = local_time(now);
     let tz = time_zone();
     let local = |at| {
         jiff::Timestamp::from_second(at)
             .ok()
             .map(|t| t.to_zoned_datetime(tz.clone()))
     };
-    let (Some(then), Some(now)) = (local(then), local(now)) else {
-        return String::new();
+    let (Some(from), Some(to)) = (local(then), local(now)) else {
+        return end;
     };
-    let article = if then.hour() == 1 { "la" } else { "las" };
-    let time = format!("{article} {}", then.strftime("%H:%M"));
-    let (day, today) = (then.date(), now.date());
-    if day == today {
-        time
-    } else if today.yesterday().is_ok_and(|y| y == day) {
-        format!("ayer a {time}")
-    } else if day.year() == today.year() {
-        format!("el {} a {time}", day.strftime("%d/%m"))
-    } else {
-        format!("el {} a {time}", day.strftime("%d/%m/%Y"))
+    if now - then < 60 {
+        return end;
     }
+    let (day, today) = (from.date(), to.date());
+    let day = if day == today {
+        String::new()
+    } else if today.yesterday().is_ok_and(|y| y == day) {
+        "ayer ".into()
+    } else if day.year() == today.year() {
+        day.strftime("%d/%m ").to_string()
+    } else {
+        day.strftime("%d/%m/%Y ").to_string()
+    };
+    format!("{day}{} → {end}", from.strftime("%H:%M"))
 }
 
 /// Separates two blocks, whichever ones are shown.
@@ -433,9 +437,15 @@ pub fn render(
     options: &Options,
 ) -> String {
     let gains = baseline(prev, now).filter(|_| options.gains);
-    // Whether some `(+…)` is shown: only then is it explained.
-    let mut gained = false;
-    let mut s = String::new();
+    // The title says once which time the gains and the fastest ones cover.
+    let fastest_from = options
+        .fastest
+        .then(|| fastest_since(prev, now, &options.hours));
+    let from = gains.map(|p| p.hour).or(fastest_from);
+    let mut s = format!(
+        "📊 <b>Reborn · {}</b>\n\n",
+        from.map_or_else(|| local_time(now), |from| time_range(from, now))
+    );
 
     if options.contents {
         let contents = snap.catalog.done + snap.manual_contents;
@@ -443,7 +453,6 @@ pub fn render(
         if let Some(p) = gains {
             let before = p.contents + p.manual_contents.unwrap_or(snap.manual_contents);
             if contents > before {
-                gained = true;
                 s.push_str(&format!(" (+{})", thousands(contents - before)));
             }
         }
@@ -457,7 +466,6 @@ pub fn render(
         if let Some(p) = gains
             && snap.total_bytes_uploaded > p.total_bytes
         {
-            gained = true;
             s.push_str(&format!(
                 " (+{})",
                 size(snap.total_bytes_uploaded - p.total_bytes, options.decimals)
@@ -499,7 +507,6 @@ pub fn render(
         if let Some(b) = before
             && e.bytes_uploaded > b.bytes
         {
-            gained = true;
             s.push_str(&format!(
                 " (+{})",
                 size(e.bytes_uploaded - b.bytes, options.decimals)
@@ -512,12 +519,15 @@ pub fn render(
         s.push('\n');
     }
 
-    if options.fastest {
+    if let Some(start) = fastest_from {
         blank_line(&mut s);
-        s.push_str(&format!(
-            "⚡ <b>Más rápidos desde {}</b>\n",
-            since(fastest_since(prev, now, &options.hours), now)
-        ));
+        // Only when it cannot cover the same time as the title.
+        let other = match now - start {
+            _ if from == fastest_from => "",
+            SPEED_WINDOW_SECS => " · últimos 5 min",
+            _ => " · últimas 24 h",
+        };
+        s.push_str(&format!("⚡ <b>Más rápidos{other}</b>\n"));
         if snap.fastest.is_empty() {
             s.push_str("Nadie ha subido en este rato.");
         }
@@ -531,14 +541,7 @@ pub fn render(
             ));
         }
     }
-    let mut head = format!("📊 <b>Reborn · {}</b>\n", local_time(now));
-    if let Some(p) = gains.filter(|_| gained) {
-        head.push_str(&format!(
-            "<i>Entre paréntesis, lo nuevo desde {}</i>\n",
-            since(p.hour, now)
-        ));
-    }
-    format!("{head}\n{}", s.trim())
+    s.trim_end().to_string()
 }
 
 fn previous(s: &Store) -> Result<Option<Previous>, StoreError> {

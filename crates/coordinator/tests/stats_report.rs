@@ -338,7 +338,7 @@ fn the_fastest_ones() {
     };
     assert!(
         text(T0, 5)
-            .ends_with("⚡ <b>Más rápidos desde las 09:00</b>\nNadie ha subido en este rato."),
+            .eq("📊 <b>Reborn · 09:00 → 10:00</b>\n\n⚡ <b>Más rápidos</b>\nNadie ha subido en este rato."),
         "{}",
         text(T0, 5)
     );
@@ -360,7 +360,7 @@ fn the_fastest_ones() {
     upload(&s, &anon, 720 * GB, T0 - 20);
 
     let shown = text(T0, 5);
-    let (_, list) = shown.split_once("desde las 09:00</b>\n").unwrap();
+    let (_, list) = shown.split_once("Más rápidos</b>\n").unwrap();
     let list = list.to_lowercase();
     assert_eq!(
         list,
@@ -474,28 +474,27 @@ fn the_gains_say_since_when() {
         hours: vec![],
         ..top3()
     };
-    let head = "📊 <b>Reborn · 10:00</b>\n<i>Entre paréntesis, lo nuevo desde";
     for options in [top3(), every(1), every(6), by_hand] {
         for (hour, since) in [
-            (T0 - 3_600, "las 09:00"),
-            (T0 - 9 * 3_600, "la 01:00"),
-            (T0 - 10 * 3_600, "las 00:00"),
-            (T0 - 11 * 3_600, "ayer a las 23:00"),
-            (T0 - 24 * 3_600, "ayer a las 10:00"),
-            (T0 - 33 * 3_600, "ayer a la 01:00"),
-            (T0 - 35 * 3_600, "el 13/01 a las 23:00"),
-            (T0 - 20 * 86_400, "el 26/12/2026 a las 10:00"),
+            (T0 - 3_600, "09:00"),
+            (T0 - 9 * 3_600, "01:00"),
+            (T0 - 10 * 3_600, "00:00"),
+            (T0 - 11 * 3_600, "ayer 23:00"),
+            (T0 - 24 * 3_600, "ayer 10:00"),
+            (T0 - 33 * 3_600, "ayer 01:00"),
+            (T0 - 35 * 3_600, "13/01 23:00"),
+            (T0 - 20 * 86_400, "26/12/2026 10:00"),
         ] {
             let text = at(hour, T0 + 1, &options);
             assert!(
-                text.starts_with(&format!("{head} {since}</i>\n\n🎬 ")),
+                text.starts_with(&format!("📊 <b>Reborn · {since} → 10:00</b>\n\n🎬 ")),
                 "{text}"
             );
             assert!(text.contains("(+1,00 TB)"), "{text}");
         }
     }
 
-    // Nothing to explain: no gains shown, none at all, or no summary before.
+    // Nothing that covers a time: no gains shown, or no summary before.
     let plain = "📊 <b>Reborn · 10:00</b>\n\n🎬 ";
     let off = Options {
         gains: false,
@@ -504,7 +503,10 @@ fn the_gains_say_since_when() {
     assert!(at(T0 - 3_600, T0 + 1, &off).starts_with(plain));
     let same = Previous::of(&snap, T0 - 3_600);
     let text = stats_report::render(&snap, Some(&same), T0 + 1, &top3());
-    assert!(text.starts_with(plain) && !text.contains("(+"), "{text}");
+    assert!(!text.contains("(+"), "{text}");
+    assert!(text.starts_with("📊 <b>Reborn · 09:00 → 10:00</b>\n\n🎬 "));
+    // By hand within the minute of the last one: no «10:00 → 10:00».
+    assert!(at(T0, T0 + 30, &top3()).starts_with(plain));
     assert!(stats_report::render(&snap, None, T0 + 1, &top3()).starts_with(plain));
     // One from the future (the clock was wrong) is no baseline.
     assert!(at(T0 + 3_600, T0 + 1, &top3()).starts_with(plain));
@@ -535,29 +537,29 @@ fn the_fastest_ones_since_the_last_summary() {
     upload(&s, &w, 120 * GB, T0 + 600);
     // By hand at 10:20: only what came after 10:00.
     let text = show(T0, T0 + 1_200, &hourly);
-    assert!(text.contains("nuevo desde las 10:00</i>"), "{text}");
+    assert!(text.contains("Reborn · 10:00 → 10:20</b>"), "{text}");
     assert!(
-        text.contains("⚡ <b>Más rápidos desde las 10:00</b>\n🥇 <b>marta</b> — 100,00 MB/s"),
+        text.contains("⚡ <b>Más rápidos</b>\n🥇 <b>marta</b> — 100,00 MB/s"),
         "{text}"
     );
     // A summary every hour after one of 6 hours ago.
     let text = show(T0 - 5 * 3_600, T0 + 3_600, &hourly);
-    assert!(text.contains("nuevo desde las 05:00</i>"), "{text}");
+    assert!(text.contains("Reborn · 05:00 → 11:00</b>"), "{text}");
     assert!(
-        text.contains("Más rápidos desde las 05:00</b>\n🥇 <b>marta</b> — 28,70 MB/s"),
+        text.contains("Más rápidos</b>\n🥇 <b>marta</b> — 28,70 MB/s"),
         "{text}"
     );
     // A moment after a summary, at least five minutes: no absurd speeds.
     let text = show(T0 + 595, T0 + 605, &hourly);
     assert!(
-        text.contains("Más rápidos desde las 10:05</b>\n🥇 <b>marta</b> — 400,00 MB/s"),
+        text.contains("Más rápidos · últimos 5 min</b>\n🥇 <b>marta</b> — 400,00 MB/s"),
         "{text}"
     );
     // Uploads are remembered for 26 hours: longer ago, the last day.
     let text = show(T0 - 5 * 86_400, T0 + 1_200, &hourly);
-    assert!(text.contains("nuevo desde el 10/01 a las 10:00"), "{text}");
+    assert!(text.contains("Reborn · 10/01 10:00 → 10:20</b>"), "{text}");
     assert!(
-        text.contains("Más rápidos desde ayer a las 10:20"),
+        text.contains("⚡ <b>Más rápidos · últimas 24 h</b>"),
         "{text}"
     );
 
@@ -580,8 +582,16 @@ fn the_fastest_ones_since_the_last_summary() {
     };
     assert_eq!(
         show(T0, T0 + 1_200, &clean),
-        "📊 <b>Reborn · 10:20</b>\n<i>Entre paréntesis, lo nuevo desde las 10:00</i>\n\n🎬 Contenidos: <b>2</b> (+2)\n💾 Subido: <b>620 GB</b> (+620 GB)\n🚀 Ahora: <b>0</b> subiendo a 0 MB/s\n\n🏆 <b>Top 10 histórico</b>\n🥇 <b>marta</b> — 620 GB ⬆️\n\n⚡ <b>Más rápidos desde las 10:00</b>\n🥇 <b>marta</b> — 100 MB/s"
+        "📊 <b>Reborn · 10:00 → 10:20</b>\n\n🎬 Contenidos: <b>2</b> (+2)\n💾 Subido: <b>620 GB</b> (+620 GB)\n🚀 Ahora: <b>0</b> subiendo a 0 MB/s\n\n🏆 <b>Top 10 histórico</b>\n🥇 <b>marta</b> — 620 GB ⬆️\n\n⚡ <b>Más rápidos</b>\n🥇 <b>marta</b> — 100 MB/s"
     );
+    // Without gains the title is about the fastest ones alone.
+    let alone = Options {
+        gains: false,
+        ..clean
+    };
+    let text = show(T0 - 5 * 86_400, T0 + 1_200, &alone);
+    assert!(text.contains("Reborn · ayer 10:20 → 10:20</b>"), "{text}");
+    assert!(text.contains("⚡ <b>Más rápidos</b>\n"), "{text}");
 }
 
 #[test]
